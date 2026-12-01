@@ -341,7 +341,10 @@ def _grok_hook_probe(project: Path, scripts: Path) -> dict[str, object]:
 def evaluate() -> dict[str, object]:
     scripts = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix="pwf-behavioral-eval-") as directory:
-        project = Path(directory)
+        # Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+        os.environ["XDG_STATE_HOME"] = str(Path(directory) / "state")
+        project = Path(directory) / "project"
+        project.mkdir()
         plan = _write_fixture(project)
         lifecycle = _rollover_and_resume(project, plan, scripts)
         restored_after_compaction = restore_payload(plan)

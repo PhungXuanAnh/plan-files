@@ -10,7 +10,10 @@ source "$REPO_ROOT/.codex/hooks/plan-files/scripts/common.sh"
 
 TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
+# Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+export XDG_STATE_HOME="$TEST_DIR/state"
 PROJECT="$TEST_DIR/project"
+HOOK_LOGS=$(python3 "$REPO_ROOT/skills/plan-files/scripts/machine_state.py" hook-logs "$PROJECT")
 PLAN_DIR="$PROJECT/tmp/plan-files/test-task"
 mkdir -p "$PLAN_DIR"
 printf '%s\n' test-task > "$PROJECT/.plan-files"
@@ -737,7 +740,7 @@ assert_contains "$COMPACTION_BLOCK" "read-only diagnosis" "compaction block expl
 assert_contains "$COMPACTION_BLOCK" "native Edit/Write with an explicit file_path inside" "compaction block explains scoped plan mutations"
 assert_contains "$COMPACTION_BLOCK" "even as arguments: switch to native Edit/Write or a supported helper" "compaction block gives an actionable opaque-shell repair"
 assert_contains "$COMPACTION_BLOCK" "$PLAN_DIR" "compaction block names owned plan directory"
-COMPACTION_LOG=$(cat "$PROJECT/tmp/hook-logs/plan-files/pre-tool-use.log")
+COMPACTION_LOG=$(cat "$HOOK_LOGS/pre-tool-use.log")
 assert_contains "$COMPACTION_LOG" "tool_call tool_name=Bash" "pre-tool log records full tool name"
 assert_not_contains "$COMPACTION_LOG" 'tool_input=' "pre-tool log does not retain raw tool parameters"
 assert_not_contains "$COMPACTION_LOG" 'command=npm test' "pre-tool log does not retain command previews"
@@ -805,7 +808,7 @@ for SPEC in 'codex codex-contract'; do
     assert_not_contains "$(post_hook "$1" "$2" Bash "cd /tmp && grep -n foo bar.py")" "Active Item P1.1" "$1 PostTool avoids repeated context for read-only shell exploration"
 done
 grep -q '^- \[ \] \[P1.1\]' "$PLAN_DIR/tasks.md" || fail "PostTool never auto-completes an item"
-POST_LOG=$(cat "$PROJECT/tmp/hook-logs/plan-files/post-tool-use.log")
+POST_LOG=$(cat "$HOOK_LOGS/post-tool-use.log")
 assert_contains "$POST_LOG" "item_state fingerprint=" "PostTool log exposes fingerprint"
 assert_contains "$POST_LOG" "active_item=P1.1" "PostTool log exposes Active Item"
 assert_contains "$POST_LOG" "checkpoint_lag=" "PostTool log exposes checkpoint lag"
@@ -831,7 +834,7 @@ for OUTPUT in "$CODEX_REPEAT_OUTPUT"; do
     assert_contains "$OUTPUT" "No structured plan progress" "repeated Stop reports no progress"
     assert_contains "$OUTPUT" "Do not answer this hook with another summary" "repeated Stop demands operational recovery"
 done
-STOP_LOG=$(cat "$PROJECT/tmp/hook-logs/plan-files/agent-stop.log")
+STOP_LOG=$(cat "$HOOK_LOGS/agent-stop.log")
 assert_contains "$STOP_LOG" "progress fingerprint=" "Stop log exposes fingerprint"
 assert_contains "$STOP_LOG" "no_progress_count=1" "Stop log exposes repeated no-progress count"
 assert_contains "$STOP_LOG" "active_item=P1.1" "Stop log exposes Active Item"
@@ -995,7 +998,7 @@ assert_contains "$(pre_hook codex codex-contract "python3 $EDIT_TOOL --plan $PRO
 INLINE_FINGERPRINT=$(pre_hook codex codex-contract "FP=\$(python3 $REPO_ROOT/skills/plan-files/scripts/plan_state.py fingerprint --file $PLAN_DIR/tasks.md) && python3 $EDIT_TOOL --expected-fingerprint \"\$FP\" reopen --title Deliver")
 assert_contains "$INLINE_FINGERPRINT" "plan_state.py fingerprint --file" "reopen block names the refused substitution"
 assert_contains "$INLINE_FINGERPRINT" "Reuse file_fingerprint" "reopen block says where the fingerprint comes from"
-SETTLED_LOG=$(cat "$PROJECT/tmp/hook-logs/plan-files/pre-tool-use.log")
+SETTLED_LOG=$(cat "$HOOK_LOGS/pre-tool-use.log")
 assert_contains "$SETTLED_LOG" "decision=block-settled-plan tool=Bash" "pre-tool log correlates the reopen denial"
 # PostTool repeats it only for work that reached execution, never after a read.
 SETTLED_POST=$(post_hook codex codex-contract Bash 'git commit -m "ship it"')

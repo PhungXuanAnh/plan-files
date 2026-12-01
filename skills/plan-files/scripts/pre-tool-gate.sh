@@ -34,10 +34,9 @@ source "$SCRIPT_DIR/hook-common.sh"
 # passed on to session-state.sh) resolves against the true project root.
 cd "$(bash "$SCRIPT_DIR/resolve-project-root.sh")" 2>/dev/null || true
 
-LOG_DIR="tmp/hook-logs/plan-files"
-LOG_FILE="$LOG_DIR/pre-tool-use.log"
-if [ "$EXPLAIN" != "--explain" ]; then
-    planning_prepare_log_dir "$LOG_DIR" || { LOG_FILE=/dev/null; LOG_LOCK=/dev/null; }
+LOG_FILE=/dev/null
+if [ "$EXPLAIN" != "--explain" ] && LOG_DIR=$(planning_log_dir); then
+    LOG_FILE="$LOG_DIR/pre-tool-use.log"
 fi
 
 log() {
@@ -290,7 +289,7 @@ if [ -n "$MUTATION_PLAN" ]; then
     if [ -n "$PLAN_DIR" ]; then
         OWNED_PLAN=$(basename "$PLAN_DIR")
         if [ "$OWNED_PLAN" != "$MUTATION_PLAN" ]; then
-            REASON_TEXT="[plan-files] PLAN MUTATION BLOCKED. This session owns '$OWNED_PLAN', but the tool call targets plan '$MUTATION_PLAN'. There is no command that can switch ownership within this turn: release only works once a new user prompt flips this session's lease to pending, which has not happened yet, and re-claiming '$MUTATION_PLAN' will fail the same way. Do not retry release/claim/bind, and do not inspect internal tmp/plan-files/.sessions state files to work around this. Instead: keep this tool call scoped to '$OWNED_PLAN' for the rest of this turn, or stop and ask the user whether '$MUTATION_PLAN' is genuinely a separate task before touching it — do not decide unilaterally."
+            REASON_TEXT="[plan-files] PLAN MUTATION BLOCKED. This session owns '$OWNED_PLAN', but the tool call targets plan '$MUTATION_PLAN'. There is no command that can switch ownership within this turn: release only works once a new user prompt flips this session's lease to pending, which has not happened yet, and re-claiming '$MUTATION_PLAN' will fail the same way. Do not retry release/claim/bind, and do not inspect internal .sessions state files to work around this. Instead: keep this tool call scoped to '$OWNED_PLAN' for the rest of this turn, or stop and ask the user whether '$MUTATION_PLAN' is genuinely a separate task before touching it — do not decide unilaterally."
             log "session=$SESSION_ID owned=$OWNED_PLAN target=$MUTATION_PLAN decision=block-plan-conflict tool=$TOOL_NAME"
             block "$REASON_TEXT"
         fi

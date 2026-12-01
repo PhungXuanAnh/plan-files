@@ -10,7 +10,7 @@ unset PWF_LIFECYCLE_EVENT
 # checkpoint, restore-readiness, and maintenance guidance.
 # No-op when the authoritative plan does not exist - zero pollution on non-planning sessions.
 # Always exits 0 - outputs JSON to stdout. Debug log written to
-#   tmp/hook-logs/plan-files/post-tool-use.log
+#   <machine state dir>/hook-logs/post-tool-use.log (see machine_state.py)
 #
 # Bash 4+ hook; session JSON uses jq, Python 3, or Node and otherwise fails closed.
 
@@ -103,12 +103,14 @@ TOOL_CLASS=${TOOL_CLASS:-unknown}
 TOOL_WEIGHT=${TOOL_WEIGHT:-1}
 
 # --- Logging setup (flock-protected against parallel hook processes) --------
-LOG_DIR="tmp/hook-logs/plan-files"
-LOG_FILE="$LOG_DIR/post-tool-use.log"
-LOG_LOCK="$LOG_FILE.lock"
+LOG_FILE=/dev/null
+LOG_LOCK=/dev/null
+if LOG_DIR=$(planning_log_dir); then
+    LOG_FILE="$LOG_DIR/post-tool-use.log"
+    LOG_LOCK="$LOG_FILE.lock"
+fi
 LOG_MAX_LINES=3000
 LOG_KEEP_LINES=2500
-planning_prepare_log_dir "$LOG_DIR" || { LOG_FILE=/dev/null; LOG_LOCK=/dev/null; }
 
 {
     flock -x 9 || true

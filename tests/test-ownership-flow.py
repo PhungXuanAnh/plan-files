@@ -17,6 +17,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/plan-files/scripts"
+sys.path.insert(0, str(SCRIPTS))
+from machine_state import sessions_dir  # noqa: E402
 # A message that names something to run or read must name where it is; a bare
 # basename makes the agent guess a path and then search the filesystem for it.
 RUNNABLE_MENTION = re.compile(
@@ -69,7 +71,7 @@ P1.1
         # Provider parity subtests have separate lifecycles. Concurrent owners
         # are exercised in test-session-state.py; they may not share task-a.
         if getattr(self, "last_provider", provider) != provider:
-            shutil.rmtree(self.project / "tmp/plan-files/.sessions", ignore_errors=True)
+            shutil.rmtree(sessions_dir(self.project), ignore_errors=True)
         self.last_provider = provider
         env = {**os.environ, "PWF_PROJECT_ROOT": str(self.project),
                "CLAUDE_PROJECT_DIR": "",
@@ -212,7 +214,7 @@ P1.1
         for provider in ADAPTERS:
             for leave in ("handoff", "discuss"):
                 with self.subTest(provider=provider, leave=leave):
-                    shutil.rmtree(self.project / "tmp/plan-files/.sessions", ignore_errors=True)
+                    shutil.rmtree(sessions_dir(self.project), ignore_errors=True)
                     self.own(provider)
                     bind = self.action(provider, "bind")
                     bind_other = bind.replace(" bind task-a", " bind task-b")
@@ -346,7 +348,7 @@ P1.1
         for provider in ADAPTERS:
             with self.subTest(provider=provider):
                 self.state(provider, "pending", provider, "fixture", "task-a")
-                stale = self.project / f"tmp/plan-files/.sessions/{provider}/closed.state"
+                stale = sessions_dir(self.project) / provider / "closed.state"
                 stale.write_text("status=owned\ntask=task-a\n")
                 reason = self.hook(provider, "pre-tool-use.sh")["reason"]
                 self.assertIn("RESERVED: task 'task-a' is held by 1 other session(s)", reason)
@@ -1130,6 +1132,9 @@ def run_case(name):
 
 
 if __name__ == "__main__":
+    # Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+    state_home = tempfile.TemporaryDirectory(prefix="pwf-state-")
+    os.environ["XDG_STATE_HOME"] = state_home.name
     if len(sys.argv) > 1:
         unittest.main()
     else:

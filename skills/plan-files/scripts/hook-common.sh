@@ -8,7 +8,7 @@
 #   planning_doc_path RELPATH         — absolute path of SKILL.md or a references/ file
 #   planning_helper_command NAME      — how a message spells a helper: global name or python3 PATH
 #   planning_bind_command PROVIDER TOOL — how a message spells the bind adapter: global name or bash PATH
-#   planning_prepare_log_dir DIR      — mkdir a hook log dir only at a state-accepting root
+#   planning_log_dir                  — print this machine's hook log dir for a state-accepting root
 #   current_phase_pointer PLAN_FILE   — print only a valid exact `Phase N` pointer
 #   planning_item_context PLAN_FILE   — print contracted item state as compact JSON
 #   planning_progress_fingerprint FILE — print semantic plan progress fingerprint
@@ -106,13 +106,17 @@ planning_plan_file() {
     python3 "$(planning_script_path plan_paths.py)" "${1:-.}"
 }
 
-# planning_prepare_log_dir DIR — create a cwd-relative hook log directory only
-# when the resolved root accepts plan state, so a stray fallback root stays
-# clean. On failure a caller points its log at /dev/null: a redirect into a
-# missing directory reports to stderr before any trailing 2>/dev/null applies.
-planning_prepare_log_dir() {
-    bash "$(dirname "${BASH_SOURCE[0]}")/resolve-project-root.sh" --accepts-state "$PWD" \
-        && mkdir -p "${1:-}" 2>/dev/null
+# planning_log_dir — create and print this machine's hook log directory for the
+# root in $PWD, only when that root accepts plan state, so a stray fallback root
+# leaves nothing behind. On failure a caller points its log at /dev/null: a
+# redirect into a missing directory reports to stderr before any trailing
+# 2>/dev/null applies.
+planning_log_dir() {
+    local _scripts _dir
+    _scripts=$(dirname "${BASH_SOURCE[0]}")
+    bash "$_scripts/resolve-project-root.sh" --accepts-state "$PWD" || return 1
+    _dir=$(python3 "$_scripts/machine_state.py" hook-logs "$PWD") || return 1
+    mkdir -p "$_dir" 2>/dev/null && printf '%s' "$_dir"
 }
 
 planning_state_tool() {

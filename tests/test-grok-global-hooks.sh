@@ -6,6 +6,8 @@ STATE_TOOL="$REPO_ROOT/skills/plan-files/scripts/session-state.sh"
 GROK_SCRIPTS="$REPO_ROOT/.grok/hooks/plan-files/scripts"
 TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
+# Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+export XDG_STATE_HOME="$TEST_DIR/state"
 PROJECT="$TEST_DIR/project"
 GROK_HOME_ONE="$TEST_DIR/grok-home"
 mkdir -p "$PROJECT/tmp/plan-files" "$GROK_HOME_ONE/hooks"
@@ -179,7 +181,7 @@ state claim grok grok-a task-a >/dev/null
 state claim grok grok-b task-b >/dev/null
 assert_eq "$(state resolve grok grok-a)" "$PROJECT/tmp/plan-files/task-a" "first Grok session scope"
 assert_eq "$(state resolve grok grok-b)" "$PROJECT/tmp/plan-files/task-b" "second Grok session scope"
-[ ! -d "$PROJECT/tmp/plan-files/.sessions/claude" ] || fail "Grok created Claude session state"
+[ ! -d "$(python3 "$REPO_ROOT/skills/plan-files/scripts/machine_state.py" sessions "$PROJECT")/claude" ] || fail "Grok created Claude session state"
 
 # Both current Grok terminal aliases share shell read/mutation classification.
 for TOOL in run_terminal_cmd run_terminal_command; do

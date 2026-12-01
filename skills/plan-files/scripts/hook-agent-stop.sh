@@ -3,7 +3,7 @@
 # Checks if all phases in the authoritative plan are complete.
 # Injects continuation context if phases are incomplete.
 # Always exits 0 — outputs JSON to stdout. Debug log written to
-#   tmp/hook-logs/plan-files/agent-stop.log
+#   <machine state dir>/hook-logs/agent-stop.log (see machine_state.py)
 #
 # Bash 4+ hook; session JSON uses jq, Python 3, or Node and otherwise fails closed.
 
@@ -139,12 +139,14 @@ PLAN_SOURCE="$PROVIDER session lease -> $PLAN_DIR"
 PLAN_FILE=$(planning_plan_file "$PLAN_DIR")
 
 # --- Logging setup (flock-protected against parallel hook processes) --------
-LOG_DIR="tmp/hook-logs/plan-files"
-LOG_FILE="$LOG_DIR/agent-stop.log"
-LOG_LOCK="$LOG_FILE.lock"
+LOG_FILE=/dev/null
+LOG_LOCK=/dev/null
+if LOG_DIR=$(planning_log_dir); then
+    LOG_FILE="$LOG_DIR/agent-stop.log"
+    LOG_LOCK="$LOG_FILE.lock"
+fi
 LOG_MAX_LINES=3000
 LOG_KEEP_LINES=2500
-planning_prepare_log_dir "$LOG_DIR" || { LOG_FILE=/dev/null; LOG_LOCK=/dev/null; }
 
 # Rotate ONCE at start, inside the lock — concurrent hook processes won't
 # both truncate the same file.

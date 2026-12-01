@@ -4,6 +4,8 @@ set -euo pipefail
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
+# Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+export XDG_STATE_HOME="$TMP_DIR/state"
 
 FRESH_HOME="$TMP_DIR/fresh-home"
 MERGE_HOME="$TMP_DIR/merge-home"

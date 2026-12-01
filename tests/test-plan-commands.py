@@ -18,6 +18,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/plan-files/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from plan_state import parse_plan, restore_payload
+from machine_state import sessions_dir
 from session_state import SessionStore, plan_transaction
 
 
@@ -253,7 +254,7 @@ Phase 1
         shutil.copytree(self.plan, other)
         for a, b in (("codex", "codex"), ("claude", "claude"), ("codex", "claude")):
             with self.subTest(providers=(a, b)):
-                shutil.rmtree(self.plan.parent / ".sessions")
+                shutil.rmtree(sessions_dir(self.project))
                 self.tasks.write_bytes(original)
                 (other / "plan.md").write_bytes(original)
                 store = SessionStore(self.project)
@@ -699,4 +700,7 @@ Phase 1
 
 
 if __name__ == "__main__":
+    # Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+    state_home = tempfile.TemporaryDirectory(prefix="pwf-state-")
+    os.environ["XDG_STATE_HOME"] = state_home.name
     unittest.main()

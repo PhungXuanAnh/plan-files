@@ -6,6 +6,8 @@ RESOLVER="$REPO_ROOT/skills/plan-files/scripts/resolve-project-root.sh"
 CHECKPOINT_TOOL="$REPO_ROOT/skills/plan-files/scripts/plan_checkpoint.py"
 TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
+# Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+export XDG_STATE_HOME="$TEST_DIR/state"
 
 unset CLAUDE_PROJECT_DIR
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }

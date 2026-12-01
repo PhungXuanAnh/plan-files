@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
+from machine_state import hook_log_dir
 from plan_state import active_plan_path, context_payload, parse_plan
 
 
@@ -45,7 +46,7 @@ def _blocks(path: Path, marker: str) -> list[str]:
 
 
 def _hook_metrics(project_root: Path, plan: Path | None) -> dict[str, object]:
-    log_root = project_root / "tmp/hook-logs/plan-files"
+    log_root = hook_log_dir(project_root)
     plan_text = str(plan.resolve()) if plan else ""
 
     stop_records: list[dict[str, object]] = []

@@ -2,7 +2,7 @@
 # plan-files: Error hook for GitHub Copilot
 # Logs errors to the authoritative plan when the agent encounters an error.
 # Always exits 0 — outputs JSON to stdout. Debug log written to
-#   tmp/hook-logs/plan-files/error-occurred.log
+#   <machine state dir>/hook-logs/error-occurred.log (see machine_state.py)
 #
 # Bash 4+ adapter; shared session ownership requires Python 3.
 
@@ -48,12 +48,14 @@ PLAN_SOURCE="$PROVIDER session lease -> $PLAN_DIR"
 PLAN_FILE=$(planning_plan_file "$PLAN_DIR")
 
 # --- Logging setup (flock-protected against parallel hook processes) --------
-LOG_DIR="tmp/hook-logs/plan-files"
-LOG_FILE="$LOG_DIR/error-occurred.log"
-LOG_LOCK="$LOG_FILE.lock"
+LOG_FILE=/dev/null
+LOG_LOCK=/dev/null
+if LOG_DIR=$(planning_log_dir); then
+    LOG_FILE="$LOG_DIR/error-occurred.log"
+    LOG_LOCK="$LOG_FILE.lock"
+fi
 LOG_MAX_LINES=3000
 LOG_KEEP_LINES=2500
-mkdir -p "$LOG_DIR" 2>/dev/null || true
 
 {
     flock -x 9 || true

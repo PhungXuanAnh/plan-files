@@ -9,6 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+SCRIPTS = Path(__file__).resolve().parents[3] / "skills/plan-files/scripts"
+sys.path.insert(0, str(SCRIPTS))
+from machine_state import hook_log_dir  # noqa: E402
+
 
 def resolve_superproject_root(start: Path) -> Path:
     """Walk up through every enclosing git superproject.
@@ -67,8 +71,8 @@ def run_prompt_candidate(
 
 
 def main() -> None:
-    log_file = Path("tmp/hook-logs/plan-files/user-prompt-submit.log")
-    resolver = Path(__file__).resolve().parents[3] / "skills/plan-files/scripts/resolve-project-root.sh"
+    log_file = hook_log_dir(Path.cwd()) / "user-prompt-submit.log"
+    resolver = SCRIPTS / "resolve-project-root.sh"
     if subprocess.run(["bash", str(resolver), "--accepts-state", os.getcwd()], check=False).returncode == 0:
         log_file.parent.mkdir(parents=True, exist_ok=True)
     def log(message: str) -> None:

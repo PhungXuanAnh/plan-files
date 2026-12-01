@@ -700,4 +700,7 @@ P1.1
 
 
 if __name__ == "__main__":
+    # Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+    state_home = tempfile.TemporaryDirectory(prefix="pwf-state-")
+    os.environ["XDG_STATE_HOME"] = state_home.name
     unittest.main()

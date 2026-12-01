@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ import uuid
 
 from feedback_transport import feedback_path, valid_file
 from global_commands import bind_command, helper_command
+from machine_state import sessions_dir
 from plan_paths import PLAN_FILENAMES, conflicting_plan_files, resolve_plan_file
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -137,7 +139,29 @@ class SessionStore:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.plans = planning_root(self.root)
-        self.sessions = self.plans / ".sessions"
+        self.sessions = sessions_dir(self.root)
+        self.adopt_legacy_sessions()
+
+    def adopt_legacy_sessions(self) -> None:
+        """Move records an older version kept in <root>/tmp/plan-files/.sessions into this machine's store."""
+        legacy = self.plans / ".sessions"
+        if not legacy.is_dir():
+            return
+        with self.lock():
+            try:
+                legacy_lock = (legacy / ".routing.lock").open("a")
+            except FileNotFoundError:
+                return  # another process adopted it while this one waited
+            with legacy_lock:
+                fcntl.flock(legacy_lock.fileno(), fcntl.LOCK_EX)
+                for source in legacy.rglob("*"):
+                    target = self.sessions / source.relative_to(legacy)
+                    # A record already in the new store is newer than its legacy copy.
+                    if source.is_dir() or source.name == ".routing.lock" or target.exists():
+                        continue
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+                shutil.rmtree(legacy)
 
     def accepts_state(self) -> bool:
         return any(p.exists() for p in (self.root / ".plan-files", self.root / ".git", self.plans))

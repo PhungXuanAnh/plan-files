@@ -253,6 +253,20 @@ Phase 1
                 self.assertEqual(self.store.owners(task), [])
             self.assertEqual((self.root / ".plan-files").read_text(), "task-a\n")
 
+    def test_legacy_project_sessions_move_to_machine_store(self):
+        self.store.bind("codex", "a", "task-a")
+        self.store.bind("claude", "b", "task-b")
+        legacy = self.store.plans / ".sessions"
+        self.store.sessions.rename(legacy)
+        # A record already in the machine store is newer than its legacy copy.
+        newer = self.store.route("claude", "b")
+        newer.parent.mkdir(parents=True)
+        newer.write_text("schema=3\nstatus=idle\nassociated=task-a\n")
+        store = SessionStore(self.root)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(store.pending("codex", "a"), "task-a")
+        self.assertEqual(store.read(newer)["associated"], "task-a")
+
     def test_obsolete_paths_are_ignored_and_current_state_remains_authoritative(self):
         import runpy
         from plan_state import plan_root, pointer_path
@@ -464,4 +478,7 @@ Phase 1
 
 
 if __name__ == "__main__":
+    # Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+    state_home = tempfile.TemporaryDirectory(prefix="pwf-state-")
+    os.environ["XDG_STATE_HOME"] = state_home.name
     unittest.main()

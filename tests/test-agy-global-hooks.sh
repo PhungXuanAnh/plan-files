@@ -6,6 +6,8 @@ STATE_TOOL="$REPO_ROOT/skills/plan-files/scripts/session-state.sh"
 AGY_SCRIPTS="$REPO_ROOT/.agy/hooks/plan-files/scripts"
 TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
+# Session leases and hook logs live under XDG_STATE_HOME; keep them out of the real home.
+export XDG_STATE_HOME="$TEST_DIR/state"
 PROJECT="$TEST_DIR/project"
 mkdir -p "$PROJECT/tmp/plan-files"
 unset PWF_SESSION_ADAPTER PWF_SESSION_ID PWF_SESSION_OWNER CLAUDE_PROJECT_DIR
@@ -156,6 +158,6 @@ assert_empty "$(state resolve agy agy-b 2>/dev/null || true)" "complete Stop fin
 SPOOFED=$(cd "$TEST_DIR" && printf '{"conversationId":"agy-one","cwd":"%s","toolCall":{"name":"run_command","args":{"CommandLine":"touch x"}}}' "$PROJECT" \
     | ANTIGRAVITY_CONVERSATION_ID=other python3 "$AGY_SCRIPTS/agy_adapter.py" PreToolUse)
 assert_empty "$SPOOFED" "mismatched identity allows without output"
-[ ! -d "$PROJECT/tmp/plan-files/.sessions/claude" ] || fail "agy created Claude session state"
+[ ! -d "$(python3 "$REPO_ROOT/skills/plan-files/scripts/machine_state.py" sessions "$PROJECT")/claude" ] || fail "agy created Claude session state"
 
 printf 'agy global hook tests: PASS\n'

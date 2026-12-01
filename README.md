@@ -12,7 +12,6 @@ For each complex task, the agent uses a workspace marker, per-session routing, a
 <project root>/
 ├── .plan-files          # workspace root marker; no task default
 └── tmp/plan-files/
-    ├── .sessions/       # private resume associations and execution leases
     └── <task-id>/
         ├── plan.md
         ├── findings.md
@@ -20,6 +19,15 @@ For each complex task, the agent uses a workspace marker, per-session routing, a
         ├── history.md       # optional cold archive
         └── handoff.md       # optional latest resume snapshot
 ```
+
+Session leases and hook logs belong to processes on one machine, so they live outside the project tree (which may be synced or committed to other machines), in `${XDG_STATE_HOME:-~/.local/state}/plan-files/<root name>-<sha256(root realpath)[:16]>/`:
+
+```text
+├── sessions/            # private resume associations and execution leases
+└── hook-logs/           # hook debug logs read by observe.py
+```
+
+Records an older version kept in `<project root>/tmp/plan-files/.sessions/` move into `sessions/` automatically the first time a hook or helper opens the session store; a record already in the new store wins. Older `tmp/hook-logs/plan-files/` logs are not moved; delete them when no longer needed.
 
 Session hooks add `tmp/*` and `.plan-files` to the project root's `.git/info/exclude` without duplicating existing entries. They skip this when `.git` is not a directory. This keeps untracked runtime files local without changing `.gitignore`.
 

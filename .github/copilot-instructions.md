@@ -34,7 +34,6 @@ Planning state is private and project-local:
 <project-root>/
 ├── .plan-files                  # workspace root marker; legacy contents ignored
 └── tmp/plan-files/
-    ├── .sessions/                    # private prompt-scoped ownership state
     └── <task-id>/
         ├── plan.md                   # trusted authoritative hot plan
         ├── findings.md               # discoveries and untrusted external content
@@ -43,6 +42,15 @@ Planning state is private and project-local:
         └── handoff.md                # optional overwrite-only volatile snapshot
 ```
 
+Per-machine state stays out of the project tree (`machine_state.py`):
+
+```text
+${XDG_STATE_HOME:-~/.local/state}/plan-files/<root name>-<root hash>/
+├── sessions/                     # private prompt-scoped ownership state (`.sessions`)
+└── hook-logs/                    # hook debug logs
+```
+
+- `SessionStore` moves legacy `<project-root>/tmp/plan-files/.sessions/` records into `sessions/` on first open; a record already there wins.
 - An execution lease exclusively reserves a task; a persistent association only nominates it for resumption. Valid Stop and SessionEnd release execution, while blocked Stop and outstanding tools retain it. Read-only discussions may coexist; record writes require exclusive access and a fresh snapshot. `.sessions/` is the only ownership source and `.plan-files` only marks the root. New prompts use the session’s prior task or an explicit plan path; unrelated sessions receive no candidate or plan enforcement.
 - On every new prompt, classify the candidate as `SAME`, `DIFFERENT`, or `AMBIGUOUS`. Bind before loading SAME state; never mutate a DIFFERENT candidate; ask before changing an AMBIGUOUS one.
 - `overview`/`resume-pack` schema 2 has a strict 4 KiB serialized cap and names targeted follow-up reads for shortened sections.
