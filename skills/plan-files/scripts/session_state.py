@@ -22,7 +22,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
 
 from feedback_transport import feedback_path, valid_file
 from global_commands import bind_command, helper_command
@@ -67,11 +66,35 @@ def blocking_task(row: dict) -> str:
     return row.get("task") or row.get("candidate") or row.get("associated", "")
 
 
+_resolved_roots: dict[tuple[str, str], Path] | None = None
+
+
+@contextmanager
+def remembered_project_roots():
+    """Resolve each start directory once while one hook event runs.
+
+    The marker a session writes sits at a root that was already resolved, so it cannot
+    change a resolution made earlier in the same event.
+    """
+    global _resolved_roots
+    _resolved_roots = {}
+    try:
+        yield
+    finally:
+        _resolved_roots = None
+
+
 def project_root(start: Path | None = None) -> Path:
     origin = start or Path(os.environ.get("PWF_PROJECT_ROOT", os.getcwd()))
+    key = (str(origin), os.environ.get("CLAUDE_PROJECT_DIR", ""))
+    if _resolved_roots is not None and key in _resolved_roots:
+        return _resolved_roots[key]
     result = subprocess.run(["bash", str(SCRIPTS / "resolve-project-root.sh"), str(origin)],
                             text=True, capture_output=True, check=True)
-    return Path(result.stdout.strip() or origin).resolve()
+    root = Path(result.stdout.strip() or origin).resolve()
+    if _resolved_roots is not None:
+        _resolved_roots[key] = root
+    return root
 
 
 def planning_root(root: Path) -> Path:
@@ -242,6 +265,7 @@ class SessionStore:
 
     def write(self, file: Path, status: str, **fields: str) -> None:
         self.excludes()
+        import uuid  # uuid imports platform; most hook events never create a row
         row = {"schema": "3", "status": status, "generation": uuid.uuid4().hex,
                "updated": str(time.time()),
                **{key: value for key, value in fields.items() if value}}
@@ -874,9 +898,13 @@ def main(argv=None) -> int:
     return 0
 
 
-if __name__ == "__main__":
+def cli() -> int:
     try:
-        raise SystemExit(main())
+        return main()
     except (SessionError, OSError, ValueError, IndexError, subprocess.SubprocessError) as error:
         print(f"plan-files: {error}", file=sys.stderr)
-        raise SystemExit(2)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())

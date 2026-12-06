@@ -7,7 +7,6 @@ not travel with a project folder that is synced or committed to other machines.
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -29,6 +28,7 @@ def hook_log_dir(root: Path) -> Path:
 
 
 def main() -> None:
+    import argparse
     parser = argparse.ArgumentParser(description="Print this machine's planning state directory for a project root.")
     parser.add_argument("kind", choices=("hook-logs", "sessions"))
     parser.add_argument("root", type=Path)

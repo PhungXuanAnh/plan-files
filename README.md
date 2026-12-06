@@ -111,7 +111,7 @@ plan-files/
 
 ## Hook Architecture: Abstract Core and Provider Adapters
 
-The hook system follows an Abstract Core + Adapter architecture. These are architectural roles independent of implementation language. Bash is the current implementation, not a permanent constraint; the core and adapters may be migrated to Python when the complexity and maintenance benefits justify it.
+The hook system follows an Abstract Core + Adapter architecture. These are architectural roles independent of implementation language. The core is Python and each hook event runs in one Python process; the `.sh` entrypoints only start it through `python-launcher.sh`, which skips version-manager shims.
 
 ```text
 Codex / Claude / Copilot / Grok / agy event

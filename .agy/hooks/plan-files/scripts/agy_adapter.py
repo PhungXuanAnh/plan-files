@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import traceback
 
 ADAPTER_DIR = Path(__file__).resolve().parent
 REPO_ROOT = ADAPTER_DIR.parents[3]
@@ -25,11 +26,12 @@ SCRIPTS = REPO_ROOT / "skills/plan-files/scripts"
 BIND_TOOL = ADAPTER_DIR / "bind-session.sh"
 PROVIDER = "agy"
 SESSION_VARIABLE = "ANTIGRAVITY_CONVERSATION_ID"
+# Lifecycle event and arguments of the shared core for each agy event; PreInvocation is prompt routing.
 CORES = {
-    "PreInvocation": ["hook-user-prompt-submit.sh", PROVIDER, str(REPO_ROOT), str(BIND_TOOL)],
-    "PreToolUse": ["pre-tool-gate.sh", PROVIDER, str(BIND_TOOL), "Antigravity"],
-    "PostToolUse": ["hook-post-tool-use.sh", PROVIDER, str(REPO_ROOT), str(BIND_TOOL)],
-    "Stop": ["hook-agent-stop.sh", PROVIDER, str(REPO_ROOT), "1", "top", str(BIND_TOOL)],
+    "PreInvocation": None,
+    "PreToolUse": ("pre", [str(BIND_TOOL), "Antigravity"]),
+    "PostToolUse": ("post", [str(REPO_ROOT), str(BIND_TOOL)]),
+    "Stop": ("stop", [str(REPO_ROOT), "1", "top", str(BIND_TOOL)]),
 }
 # agy names tool arguments in PascalCase; the shared cores read Claude's names.
 # edit_file's `Target` is old text, which the cores would otherwise read as a path.
@@ -38,6 +40,10 @@ ARGUMENT_NAMES = {"CommandLine": "command", "Cwd": "cwd", "Path": "file_path", "
 
 sys.path.insert(0, str(SCRIPTS))
 from feedback_transport import feedback_path, private_directory, valid_file  # noqa: E402
+from hook_lifecycle import lifecycle  # noqa: E402
+from hook_prompt import user_prompt_submit  # noqa: E402
+from hook_runtime import preserved_process_state  # noqa: E402
+from session_state import SessionError, project_root, remembered_project_roots  # noqa: E402
 
 
 def tool_fields(tool_call: dict) -> dict:
@@ -148,21 +154,24 @@ def woken_by_background(session: str, payload: dict) -> bool:
     return digest == prompt_digest(payload)
 
 
-def project_root(cwd: str) -> str:
-    result = subprocess.run(["bash", str(SCRIPTS / "resolve-project-root.sh"), cwd],
-                            text=True, capture_output=True, check=True)
-    return result.stdout.strip() or cwd
-
-
 def run_core(event: str, request: dict) -> dict:
-    script, *arguments = CORES[event]
-    # An agy started from another agent's shell inherits that agent's planning identity.
-    env = {key: value for key, value in os.environ.items() if not key.startswith("PWF_SESSION_")}
-    result = subprocess.run(["bash", str(SCRIPTS / script), *arguments], input=json.dumps(request),
-                            text=True, capture_output=True, cwd=project_root(request["cwd"]), env=env)
-    sys.stderr.write(result.stderr)
+    raw = json.dumps(request)
+    with preserved_process_state(), remembered_project_roots():
+        # An agy started from another agent's shell inherits that agent's planning identity.
+        for key in [key for key in os.environ if key.startswith("PWF_SESSION_")]:
+            del os.environ[key]
+        os.chdir(project_root(Path(request["cwd"])))
+        try:
+            if CORES[event] is None:
+                output = user_prompt_submit(PROVIDER, str(REPO_ROOT), str(BIND_TOOL), raw)
+            else:
+                lifecycle_event, arguments = CORES[event]
+                output = lifecycle(lifecycle_event, PROVIDER, arguments, raw)
+        except Exception:  # The core used to run as a child process: its crash only meant an empty response.
+            traceback.print_exc()
+            output = ""
     try:
-        response = json.loads(result.stdout or "{}")
+        response = json.loads(output or "{}")
     except ValueError:
         return {}
     return response if isinstance(response, dict) else {}
@@ -210,7 +219,7 @@ def main() -> int:
     if verified(payload):
         try:
             output = handle(event, payload)
-        except (OSError, subprocess.CalledProcessError) as error:
+        except (OSError, SessionError, subprocess.CalledProcessError) as error:
             print(f"plan-files agy adapter: {error}", file=sys.stderr)
     if output is not None:
         print(json.dumps(output, ensure_ascii=False))

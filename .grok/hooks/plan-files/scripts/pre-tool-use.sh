@@ -14,7 +14,7 @@ OUTPUT=$(printf '%s' "$INPUT" \
 
 # The shared core uses the provider-neutral block verdict. Grok's canonical
 # PreToolUse vocabulary is deny/allow, so translate only the envelope.
-printf '%s' "$OUTPUT" | python3 -c 'import json, sys
+printf '%s' "$OUTPUT" | grok_python -c 'import json, sys
 try:
     value = json.load(sys.stdin)
 except Exception:

@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
 # Session closure releases authority without completing plan items.
-exec python3 "$(dirname -- "${BASH_SOURCE[0]}")/hook_lifecycle.py" end "$@"
+source "$(dirname -- "${BASH_SOURCE[0]}")/python-launcher.sh"
+planning_exec_python "$(dirname -- "${BASH_SOURCE[0]}")/hook_lifecycle.py" end "$@"

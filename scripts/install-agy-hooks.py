@@ -20,6 +20,8 @@ from typing import Any
 
 HOOK_NAME = "plan-files"
 ADAPTER = ".agy/hooks/plan-files/scripts/agy_adapter.py"
+# Picks python3 without a version-manager shim, which would add ~45 ms to every hook event.
+LAUNCHER = "skills/plan-files/scripts/python-launcher.sh"
 
 
 def load_object(path: Path, label: str) -> dict[str, Any]:
@@ -49,13 +51,14 @@ def installed_entry(source: Path) -> dict[str, Any]:
     entry = load_object(source, "hook sample").get(HOOK_NAME)
     if not isinstance(entry, dict) or not entry:
         raise ValueError(f"hook sample has no '{HOOK_NAME}' entry: {source}")
-    adapter = source.resolve().parents[2] / ADAPTER
+    repo = source.resolve().parents[2]
     result = copy.deepcopy(entry)
     for handler in handlers(result):
         command = handler.get("command", "")
         if ADAPTER not in command:
             raise ValueError(f"hook sample command does not run {ADAPTER}: {command}")
-        handler["command"] = command.replace(ADAPTER, f'"{adapter}"')
+        command = command.replace(ADAPTER, f'"{repo / ADAPTER}"')
+        handler["command"] = command.replace(LAUNCHER, f'"{repo / LAUNCHER}"')
     return result
 
 

@@ -88,15 +88,15 @@ FIRST_SUM=$(sha256sum "$TEST_DIR/real/hooks.json" | cut -d' ' -f1)
 AGY_HOME="$TEST_DIR/agy-home" make -s -C "$REPO_ROOT" install-hook-agy >/dev/null
 assert_eq "$(sha256sum "$TEST_DIR/real/hooks.json" | cut -d' ' -f1)" "$FIRST_SUM" "repeat install is byte-idempotent"
 [ -L "$TEST_DIR/agy-home/hooks.json" ] || fail "installer replaced the hooks.json symlink"
-python3 - "$TEST_DIR/real/hooks.json" "$AGY_SCRIPTS/agy_adapter.py" <<'PY'
+python3 - "$TEST_DIR/real/hooks.json" "$AGY_SCRIPTS/agy_adapter.py" "$REPO_ROOT/skills/plan-files/scripts/python-launcher.sh" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 assert data["stop-slack"]["Stop"][0]["command"] == "true", "other hook names are preserved"
 entry = data["plan-files"]
 for event in ("PreInvocation", "Stop"):
-    assert entry[event][0]["command"] == f'python3 "{sys.argv[2]}" {event}', entry[event]
+    assert entry[event][0]["command"] == f'bash "{sys.argv[3]}" "{sys.argv[2]}" {event}', entry[event]
 for event in ("PreToolUse", "PostToolUse"):
-    assert entry[event][0]["hooks"][0]["command"] == f'python3 "{sys.argv[2]}" {event}', entry[event]
+    assert entry[event][0]["hooks"][0]["command"] == f'bash "{sys.argv[3]}" "{sys.argv[2]}" {event}', entry[event]
 PY
 
 write_plan task-a in_progress

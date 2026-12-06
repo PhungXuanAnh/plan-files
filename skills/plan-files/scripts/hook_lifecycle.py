@@ -3,25 +3,23 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
-import subprocess
 import sys
+import traceback
 from datetime import datetime
 
-from session_state import SessionError, SessionStore, project_root
+from feedback_transport import feedback_path, render
+from hook_runtime import preserved_process_state
+from session_state import SessionError, SessionStore, project_root, remembered_project_roots
 from session_runtime import (begin_collection, begin_tool, end_tool, reconcile_background, reconcile_notifications,
                              reconcile_tool_results, reconcile_turn_end, turn_id)
 
 
-def main() -> int:
-    event, provider, *arguments = sys.argv[1:]
-    raw = sys.stdin.read()
+def handle(event: str, provider: str, arguments: list[str], raw: str) -> str:
+    """The hook output for one lifecycle event, with every policy run in this process."""
     payload = json.loads(raw or "{}")
     session = payload.get("session_id") or payload.get("sessionId")
     store = SessionStore(project_root())
     enabled = session and store.accepts_state() and os.environ.get("PLANNING_DISABLED") != "1" and not (store.root / ".plan-files-skip").exists()
-    scripts = Path(__file__).resolve().parent
-    env = {**os.environ, "PWF_TURN_ID": turn_id(payload), "PWF_LIFECYCLE_EVENT": event}
     if enabled and "--explain" not in arguments:
         reconcile_tool_results(store, provider, session, payload)
         reconcile_notifications(store, provider, session, payload)
@@ -31,8 +29,7 @@ def main() -> int:
             from session_runtime import runtime_identity
             runtime = runtime_identity()
             if row.get("runtime") and runtime and row["runtime"] != runtime:
-                print("{}")
-                return 0
+                return "{}\n"
             timestamp = payload.get("timestamp")
             observed = (datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
                         if isinstance(timestamp, str) else timestamp / 1000
@@ -45,58 +42,77 @@ def main() -> int:
             store.yield_turn(provider, session, row.get("generation", "legacy"), ending=True,
                              turn=turn_id(payload), observed=observed, runtime=runtime,
                              native_tools_stopped=native_tools_stopped)
-        print("{}")
-        return 0
+        return "{}\n"
     if event == "post" and enabled:
         if not end_tool(store, provider, session, payload):
-            print("{}")
-            return 0
+            return "{}\n"
         if payload.get("hook_event_name") == "PermissionDenied":
-            print("{}")  # Cleanup only; this event does not accept PostTool context.
-            return 0
+            return "{}\n"  # Cleanup only; this event does not accept PostTool context.
     if event == "stop" and enabled:
         reconcile_background(store, provider, session, payload)
         reconcile_turn_end(store, provider, session, payload)
     if event == "pre" and enabled and begin_collection(store, provider, session, payload, preview="--explain" in arguments):
-        print("{}")
-        return 0
-    policy = {"pre": "pre-tool-gate.sh", "post": "hook-post-tool-use.sh", "stop": "hook-agent-stop.sh"}[event]
-    result = subprocess.run(["bash", str(scripts / policy), provider, *arguments],
-                            input=raw, text=True, capture_output=True, env=env)
-    if event == "pre" and enabled and result.returncode == 0:
-        response = json.loads(result.stdout or "{}")
+        return "{}\n"
+    try:
+        output = run_policy(event, provider, arguments, raw, payload)
+    except Exception:  # The policy used to be a separate Bash process: its failure gave no decision and no receipt.
+        traceback.print_exc()
+        return "{}\n"
+    if event == "pre" and enabled:
+        response = json.loads(output or "{}")
         if response.get("decision") not in {"block", "deny"}:
             try:
                 begin_tool(store, provider, session, payload, preview="--explain" in arguments)
             except SessionError as error:
-                from feedback_transport import feedback_path
                 reason = f"[plan-files] {error}"
                 if "--explain" in arguments:
-                    print(json.dumps({"decision": "block", "reason": reason}))
-                else:
-                    limit = arguments[2] if len(arguments) > 2 else "0"
-                    rendered = subprocess.run([sys.executable, str(scripts / "feedback_transport.py"),
-                                               "render", str(feedback_path(str(store.route(provider, session)))), limit],
-                                              input=reason, text=True, capture_output=True)
-                    print(rendered.stdout or json.dumps({"decision": "block", "reason": reason}), end="")
-                return 0
-    output = result.stdout
+                    return json.dumps({"decision": "block", "reason": reason}) + "\n"
+                limit = arguments[2] if len(arguments) > 2 else "0"
+                try:
+                    rendered = render(feedback_path(str(store.route(provider, session))), reason, int(limit))
+                    return json.dumps(rendered, ensure_ascii=False) + "\n"
+                except (OSError, ValueError, IndexError):
+                    return json.dumps({"decision": "block", "reason": reason})
     if event == "post" and payload.get("hook_event_name") == "PostToolUseFailure":
         response = json.loads(output or "{}")
         if "hookSpecificOutput" in response:
             response["hookSpecificOutput"]["hookEventName"] = payload["hook_event_name"]
         output = json.dumps(response)
-    print(output, end="")
-    print(result.stderr, end="", file=sys.stderr)
-    return result.returncode
+    return output
+
+
+def run_policy(event: str, provider: str, arguments: list[str], raw: str, payload: dict) -> str:
+    with preserved_process_state():
+        os.environ["PWF_TURN_ID"] = turn_id(payload)
+        # Each event imports only its own policy: imports are most of a hook's run time.
+        if event == "pre":
+            from hook_pre_tool import pre_tool_gate
+            return pre_tool_gate([provider, *arguments], raw)
+        if event == "post":
+            from hook_post_tool import post_tool_use
+            return post_tool_use([provider, *arguments], raw)
+        from hook_stop import agent_stop
+        return agent_stop([provider, *arguments], raw, payload)
+
+
+def lifecycle(event: str, provider: str, arguments: list[str], raw: str) -> str:
+    try:
+        with remembered_project_roots():
+            return handle(event, provider, arguments, raw)
+    except (SessionError, OSError, ValueError, IndexError) as error:
+        if event == "pre":
+            return json.dumps({"decision": "block", "reason": f"[plan-files] lifecycle check failed: {error}"}) + "\n"
+        print(f"plan-files lifecycle: {error}", file=sys.stderr)
+        return "{}\n"
+
+
+def main() -> int:
+    event, provider, *arguments = sys.argv[1:]
+    with remembered_project_roots():
+        print(handle(event, provider, arguments, sys.stdin.read()), end="")
+    return 0
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except (SessionError, OSError, ValueError, IndexError) as error:
-        if sys.argv[1:2] == ["pre"]:
-            print(json.dumps({"decision": "block", "reason": f"[plan-files] lifecycle check failed: {error}"}))
-        else:
-            print("{}")
-            print(f"plan-files lifecycle: {error}", file=sys.stderr)
+    event, provider, *arguments = sys.argv[1:]
+    print(lifecycle(event, provider, arguments, sys.stdin.read()), end="")

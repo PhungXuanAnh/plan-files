@@ -149,7 +149,7 @@ The session defaults to `PWF_SESSION_ID` or the corresponding provider environme
 
 Literal single-file `cp source target` and `cat source > target`/`>> target` now locate the destination, including directory destinations and symlinks, rather than treating the source plan as a write target. Compound, dynamic, recursive, or unrecognized writes stay conservative. Fixed `xargs` readers (`cat`, `head`, `tail`, `wc`, checksums, `stat`) with supported argument-count/null-input flags are read-only; `xargs sh`, mutating commands, and arbitrary flags are not. Shell gates remain hard constraints, not self-declared read-only exceptions.
 
-All three events use `planning_integrity_warning` in the canonical core; adapters only render their envelopes. Re-evaluate disk state on each tool event, including companion-file freshness. Repair calls and read-only diagnosis remain available; unrelated operational calls wait until the fault is repaired.
+All three events use `integrity_warning` from `hook_plan_checks.py` in the canonical core; adapters only render their envelopes. Re-evaluate disk state on each tool event, including companion-file freshness. Repair calls and read-only diagnosis remain available; unrelated operational calls wait until the fault is repaired.
 
 | Condition | PreToolUse | PostToolUse | Stop |
 |---|---|---|---|

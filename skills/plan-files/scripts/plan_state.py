@@ -1092,10 +1092,10 @@ def item_payload(plan: Path, item_id: str, max_chars: int) -> dict[str, object]:
 # One line of self-sufficient prose per code that can appear in state.issues /
 # finalizability_issues() — so an assert-finalizable/checkpoint caller never
 # has to read this file to learn what a bare code means. Codes computed only
-# on the bash side (SECTION_LAYOUT_INVALID, NO_PHASES,
+# by the hook checks (SECTION_LAYOUT_INVALID, NO_PHASES,
 # PHASE_STATUS_INVALID, BLOCKED_NO_REASON, DEFERRED_NO_REASON,
 # PROFILE_MISSING, PROFILE_UNFILLED) never reach this Python path and are not
-# listed here; see common.sh's task_plan_format_message for those.
+# listed here; see hook_plan_checks.py's format_message for those.
 ISSUE_EXPLANATIONS: dict[str, str] = {
     "PLAN_FILENAME_CONFLICT": (
         "plan.md and tasks.md both exist in one task; preserve and reconcile "
@@ -1335,10 +1335,10 @@ def main(argv: Iterable[str] | None = None) -> int:
         print(json.dumps({"ok": False, "error": str(error)}, separators=(",", ":")))
         return 2
     if args.command == "validate":
-        # Deliberately single-code, unlike assert-finalizable below: common.sh's
-        # planning_item_contract_issue() passes this line straight into a bash
-        # `case` match against exact issue-code literals. Printing more than one
-        # code here would break that match silently (no case would fire), so
+        # Deliberately single-code, unlike assert-finalizable below:
+        # hook_plan_checks.item_contract_issue() passes this line straight to
+        # format_message(), which looks up one exact issue code. Printing more
+        # than one code here would break that lookup silently (no message), so
         # keep validate() reporting only the first issue.
         if state.issues:
             print(state.issues[0])
