@@ -21,8 +21,8 @@ and `handoff.md`. Environments and heavy regenerable files go where the
 in the task folder. Shared maintained source code is not a temporary artifact, even when named
 `local.py`.
 
-When the workspace keeps local-only files under `.vscode/local_files/`, the plan data lives there
-and `tmp/plan-files/<task-id>/` reaches it through the workspace's ignored `tmp` symlink; never
+When the workspace's `tmp` is a symlink into local-only storage (such as `.local-files/tmp`), the
+plan data lives there and `tmp/plan-files/<task-id>/` reaches it through that symlink; never
 create a second copy. Tool-required aliases and the `.plan-files` marker are discovery metadata, not
 artifact stores.
 

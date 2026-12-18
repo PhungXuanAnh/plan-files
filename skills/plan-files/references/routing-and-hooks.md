@@ -15,7 +15,7 @@ Both start directories are walked as physical paths (symlinks resolved). Hook sh
 
 In nested repositories, put `.plan-files` at the intended outer workspace root. For a new non-git multi-repo workspace with no marker yet, create an empty `.plan-files` there before its first task.
 
-Step 2 exists because Claude Code runs hooks in the session's drifting shell cwd and records it as a physical path. When `<root>/tmp` is a symlink to storage outside the project, such as a Dropbox-backed `.vscode/local_files/tmp`, a cwd under the plan directory has no `.plan-files` ancestor; resolving from it would leave the prior prompt's lease unreset (a stale `discussing` lease then blocks every write) and scatter state into the plan folder. Hooks write logs and session state only at a root with a marker, a `tmp/plan-files` directory, or a `.git` entry (`resolve-project-root.sh --accepts-state`), so a step-4 fallback root stays untouched.
+Step 2 exists because Claude Code runs hooks in the session's drifting shell cwd and records it as a physical path. When `<root>/tmp` is a symlink to storage outside the project, such as a synced folder elsewhere on disk, a cwd under the plan directory has no `.plan-files` ancestor; resolving from it would leave the prior prompt's lease unreset (a stale `discussing` lease then blocks every write) and scatter state into the plan folder. Hooks write logs and session state only at a root with a marker, a `tmp/plan-files` directory, or a `.git` entry (`resolve-project-root.sh --accepts-state`), so a step-4 fallback root stays untouched.
 
 ## Candidate versus ownership
 
