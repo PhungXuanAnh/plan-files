@@ -16,7 +16,7 @@ def main() -> int:
     parser.add_argument("--project-root", type=Path, default=Path.cwd())
     parser.add_argument("--command", required=True, help="shell command to classify, never execute")
     args = parser.parse_args()
-    session_vars = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_SESSION_ID",
+    session_vars = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID",
                     "copilot": "COPILOT_AGENT_SESSION_ID", "grok": "GROK_SESSION_ID",
                     "agy": "ANTIGRAVITY_CONVERSATION_ID"}
     session = args.session_id or os.environ.get(session_vars[args.provider])

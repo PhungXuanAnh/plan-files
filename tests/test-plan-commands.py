@@ -243,7 +243,8 @@ Phase 1
         self.assertNotEqual(denied.returncode, 0)
         self.assertIn("reserved by another session", denied.stdout)
         with patch.dict(os.environ, dict.fromkeys(("PWF_SESSION_ADAPTER", "PWF_SESSION_ID", "CODEX_THREAD_ID",
-                         "CLAUDE_SESSION_ID", "COPILOT_AGENT_SESSION_ID", "GROK_SESSION_ID"), "")):
+                         "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID",
+                         "GROK_SESSION_ID"), "")):
             denied = self.call("plan_state.py", "overview", check=False)
         self.assertNotEqual(denied.returncode, 0)
         self.assertIn("no planning session identity", denied.stdout)

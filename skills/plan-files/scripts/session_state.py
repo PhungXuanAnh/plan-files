@@ -126,6 +126,17 @@ def inherited_identity() -> bool:
     return owners.isdisjoint(str(ancestor) for ancestor in ancestor_pids())
 
 
+def native_identities() -> list[tuple[str, str]]:
+    """Identities the hosts themselves export, without any SessionStart hook."""
+    claude_session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if claude_session:
+        from session_runtime import host_agent
+        # Agents launched from a Claude shell inherit this variable too.
+        if host_agent()[0] == "claude":
+            return [("claude", claude_session)]
+    return [(name, os.environ[key]) for name, key in NATIVE_SESSION_VARIABLES if os.environ.get(key)]
+
+
 def identity() -> tuple[str, str] | None:
     provider, session = os.environ.get("PWF_SESSION_ADAPTER"), os.environ.get("PWF_SESSION_ID")
     if (provider or session) and not inherited_identity():
@@ -133,7 +144,7 @@ def identity() -> tuple[str, str] | None:
             raise SessionError("incomplete planning session identity")
         candidates = [(provider, session)]
     else:
-        candidates = [(name, os.environ[key]) for name, key in NATIVE_SESSION_VARIABLES if os.environ.get(key)]
+        candidates = native_identities()
     if not candidates:
         return None
     if len(candidates) != 1:

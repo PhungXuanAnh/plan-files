@@ -171,6 +171,13 @@ class SessionIsolation(unittest.TestCase):
             os.environ.update(PWF_SESSION_ID="c", PWF_SESSION_OWNER="1,3:c")
             with patch("session_runtime.host_agent", return_value=("claude", 1)):
                 self.assertEqual(identity(), ("claude", "c"))
+            # SessionStart timed out, so only Claude's own variable is left.
+            os.environ.clear()
+            os.environ.update(CLAUDE_CODE_SESSION_ID="c", CODEX_THREAD_ID="a")
+            with patch("session_runtime.host_agent", return_value=("claude", 1)):
+                self.assertEqual(identity(), ("claude", "c"))
+            with patch("session_runtime.host_agent", return_value=("codex", 2)):
+                self.assertEqual(identity(), ("codex", "a"))
         self.store.claim("codex", "preview", "task-a", preview=True)
         self.assertFalse(self.store.sessions.exists())
 
