@@ -10,7 +10,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import time
 from typing import NamedTuple
 
@@ -86,35 +85,6 @@ def write_state(path: str, values: dict[str, object]) -> None:
         pass
 
 
-def plan_section(lines: list[str], name: str) -> str:
-    """Body of every `## <name>` section without comments or surrounding blank lines."""
-    heading = re.compile(rf"^## {re.escape(name)}\s*$")
-    captured = []
-    capturing = False
-    for line in lines:
-        if heading.match(line):
-            capturing = True
-            continue
-        if line.startswith("## "):
-            capturing = False
-        if capturing:
-            captured.append(line)
-    body = []
-    in_comment = False
-    for line in captured:
-        if "<!--" in line:
-            in_comment = True
-        if not in_comment:
-            body.append(line)
-        if "-->" in line:
-            in_comment = False
-    while body and body[0] == "":
-        body.pop(0)
-    while body and not body[-1].strip():
-        body.pop()
-    return "\n".join(body)
-
-
 class PostToolPolicy:
     def __init__(self, arguments: list[str], raw: str):
         self.provider = arguments[0] if arguments else ""
@@ -167,6 +137,7 @@ class PostToolPolicy:
     def plan_context(self) -> str:
         # Imported only for a session that owns a plan: the parser costs other sessions about 10 ms per call.
         import hook_plan_checks as checks
+        from plan_state import section_or_empty
         plan_dir, session = self.plan_dir, self.session
         plan = plan_file(plan_dir)
         tool_class, weight = "unknown", 1
@@ -230,7 +201,7 @@ class PostToolPolicy:
             log(f"{label}: {len(text)} chars (within cap {limit})")
             return text
 
-        goal_raw = plan_section(plan_view.lines if plan_view else [], "Goal")
+        goal_raw = section_or_empty(Path(plan), "Goal")
         phase_raw = checks.current_phase_pointer(plan_view)
         log(f"extracted Goal: {len(goal_raw)} chars; Current Phase: {len(phase_raw)} chars")
         goal_body = cap(goal_raw, MAX_GOAL_CHARS, "Goal")

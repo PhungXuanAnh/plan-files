@@ -58,7 +58,7 @@ P1.1
     def row(self, provider, session):
         return self.store.read(self.store.route(provider, session))
 
-    def hook(self, provider, session, name, **extra):
+    def hook(self, provider, session, name, directory=None, **extra):
         adapter = ROOT / (".github/hooks/scripts" if provider == "copilot" else f".{provider}/hooks/plan-files/scripts")
         payload = {"session_id": session, "sessionId": session, "reason": "end_turn", **extra}
         if provider == "copilot" and name == "user-prompt-submit.sh":
@@ -67,7 +67,7 @@ P1.1
         env = {**os.environ, "PWF_PROJECT_ROOT": str(self.root), "PWF_SESSION_ADAPTER": provider,
                "PWF_SESSION_ID": session, "GROK_SESSION_ID": session, "CLAUDE_PROJECT_DIR": ""}
         env.pop("PLANNING_DISABLED", None)
-        result = subprocess.run([sys.executable if name.endswith(".py") else "bash", str(adapter / name)], cwd=self.root, env=env,
+        result = subprocess.run([sys.executable if name.endswith(".py") else "bash", str(adapter / name)], cwd=directory or self.root, env=env,
                                 input=json.dumps(payload), text=True, capture_output=True, check=True)
         output = json.loads(result.stdout)
         return output.get("hookSpecificOutput", output)
@@ -149,6 +149,37 @@ P1.1
         self.assertIn("error=KeyError", log)
         self.assertIn("error=RuntimeError", log)
         self.assertNotIn("private input", log)
+
+    def test_task_without_a_plan_file_leaves_nothing_behind(self):
+        from machine_state import hook_log_dir
+        for provider in ("codex", "claude", "copilot", "grok"):
+            with self.subTest(provider=provider):
+                findings = self.store.plans / f"new-{provider}/findings.md"
+                write = {"tool_name": "Write", "tool_use_id": "first", "tool_input": {"file_path": str(findings), "content": "x"}}
+                self.hook(provider, "a", "pre-tool-use.sh", **write)
+                findings.parent.mkdir()
+                findings.write_text("x")
+                self.hook(provider, "a", "post-tool-use.sh", **write)
+                self.assertEqual(self.row(provider, "a")["status"], "creating")
+                self.assertEqual(self.hook(provider, "a", "agent-stop.sh"), {})
+                self.assertEqual(self.store.pending(provider, "a"), "")
+        self.assertFalse((hook_log_dir(self.root) / "hook-failures.log").exists())
+        self.store.claim("codex", "b", "other", creating=True)
+        self.store.transition("codex", "b", "release", "other")
+        self.assertEqual(self.store.owners("other"), [])
+
+    def test_disabled_project_ignores_prompts_from_a_subfolder(self):
+        nested = self.root / "src"
+        nested.mkdir()
+        skip = self.root / ".plan-files-skip"
+        for provider in ("codex", "claude", "copilot", "grok"):
+            with self.subTest(provider=provider):
+                self.store.bind(provider, "a", "task-a")
+                skip.touch()
+                self.hook(provider, "a", "user-prompt-submit.sh", directory=nested, prompt="go on")
+                self.assertEqual(self.row(provider, "a")["status"], "owned")
+                skip.unlink()
+                self.store.transition(provider, "a", "handoff", "task-a")
 
     def test_concurrent_discussion_freshness_and_inflight_writes(self):
         for provider in ("codex", "claude", "copilot", "grok"):

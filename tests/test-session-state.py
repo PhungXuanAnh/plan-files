@@ -383,7 +383,7 @@ Phase 1
             store.task_path("task-a")
         self.assertIsNone(classifier["plan_id_for_path"](str(old), root))
         self.assertEqual(list(classifier["_plan_file_arguments"]([str(old)])), [])
-        self.assertTrue(classifier["outside_every_plan"]({"file_path": str(old)}, root))
+        self.assertTrue(classifier["outside_every_plan"]({"tool_name": "Write", "tool_input": {"file_path": str(old)}}, root))
         self.assertIsNone(_resolve_plan(root, None))
         tasks = current / "task-a/plan.md"
         tasks.parent.mkdir(parents=True)

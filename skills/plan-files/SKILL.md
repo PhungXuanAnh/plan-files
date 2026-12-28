@@ -6,8 +6,9 @@ description: "Keeps complex multi-step work, long research and tasks that span s
 # Planning with Files
 
 The task folder is persistent memory: restore it before acting, keep it bounded, record progress
-the moment it happens. Read this file once per session, by the path a hook names, before resolving
-ownership: PreTool blocks other work until then, even when the rules are already in context.
+the moment it happens. Before resolving ownership, load this skill with the host's `Skill` tool or
+read this file by the path a hook names, once per session: PreTool blocks other work until it has
+seen one of them, even when the rules are already in context.
 `<skill-dir>` is this folder; run its [scripts](scripts/) at the paths hooks print, never search for them.
 
 ## Files

@@ -11,18 +11,21 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import sys
 
-from hook_runtime import (LockedLog, classify, context_output, log_failure, planning_disabled, preserved_process_state,
-                          shell_cwd, state)
+from hook_runtime import (LockedLog, classify, context_output, log_failure, preserved_process_state, shell_cwd, state)
 from session_runtime import turn_id
-from session_state import remembered_project_roots
+from session_state import planning_disabled, project_root, remembered_project_roots
 from tool_results import prompt_notice
 
 
 def prompt_candidate(provider: str, bind_tool: str, raw: str) -> str:
     """Candidate context for this prompt, or an empty string when nothing is pending."""
-    if not provider or not os.access(bind_tool, os.X_OK) or planning_disabled():
+    if not provider or not os.access(bind_tool, os.X_OK):
+        return ""
+    cwd = shell_cwd()
+    if planning_disabled(project_root(Path(cwd))):
         return ""
     session = state("session-id", stdin=raw).output
     if not session:
@@ -33,7 +36,6 @@ def prompt_candidate(provider: str, bind_tool: str, raw: str) -> str:
     # A Codex subagent's task arrives as a prompt under its parent's session id.
     if classify("subagent-call", stdin=raw).ok:
         return ""
-    cwd = shell_cwd()
     named_plan = classify("prompt-plan-id", cwd, stdin=raw).output
     try:
         payload = json.loads(raw)

@@ -720,6 +720,34 @@ Phase 1
         self.assertIn("expected exactly one", failed.stdout)
         self.assertEqual(findings.read_bytes(), before)
 
+    def test_write_targets_follow_the_directory_a_call_runs_in(self):
+        from hook_runtime import classify
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.project)
+        root, plan = str(self.project), str(self.plan)
+
+        def ask(question, tool, tool_input, cwd):
+            return classify(*question, stdin=json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": cwd}))
+
+        def move(source, target):
+            return {"command": f"*** Begin Patch\n*** Update File: {source}\n*** Move to: {target}\n@@\n-a\n+b\n*** End Patch\n"}
+
+        for tool, tool_input, cwd, task in (
+                ("exec_command", {"cmd": "echo x > findings.md", "workdir": "tmp/plan-files/work"}, root, "work"),
+                ("Bash", {"command": "echo x > \"$(date).log\"; sed -i s/a/b/ findings.md"}, plan, "work"),
+                ("Bash", {"command": "cd tmp/plan-files/work && echo x > findings.md"}, root, "work"),
+                ("Bash", {"command": "(cd tmp/plan-files/work && ls); echo x > findings.md"}, root, ""),
+                ("Bash", {"command": "cd tmp/plan-files/work; cd \"$HOME\"; echo x > findings.md"}, root, ""),
+                ("Write", {"file_path": "findings.md", "content": "x"}, plan, "work"),
+                ("mcp__files__write", {"path": "findings.md", "cwd": {"id": 1}}, plan, "work"),
+                ("mcp__serena__replace_content", {"relative_path": "tmp/plan-files/work/findings.md"}, plan, "work"),
+                ("apply_patch", move("notes.md", "tmp/plan-files/work/findings.md"), root, "work")):
+            with self.subTest(tool=tool, tool_input=tool_input):
+                self.assertEqual(ask(("mutation-plan-id", root), tool, tool_input, cwd).output, task)
+        # Repairing the plan from its own folder is maintenance; moving a record out of it is not.
+        for target, allowed in (("history.md", True), ("../../../app.md", False)):
+            self.assertEqual(ask((plan,), "apply_patch", move("findings.md", target), plan).ok, allowed)
+
     def test_literal_heredoc_scope_and_body_are_not_confused_with_code(self):
         classifier = runpy.run_path(str(SCRIPTS / "maintenance-tool-allowed.py"))
         target = self.plan / "findings.md"

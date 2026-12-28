@@ -626,7 +626,7 @@ class SessionStore:
             if verb in {"release", "clarify"} and row.get("status") == "inactive":
                 raise SessionError("planning lease was already relinquished; bind another task directly or start a new task id")
             # A discussion holds no execution reservation, so releasing it lets the prompt move on.
-            releasable = {"pending", "waiting", "discussing"} if verb == "release" else {"pending", "waiting"}
+            releasable = {"pending", "waiting", "discussing", "creating"} if verb == "release" else {"pending", "waiting"}
             # A settled plan has no work in progress, so a bind that proved unrelated can be undone.
             if verb == "release" and row.get("status") == "owned" and self.settled(task):
                 releasable.add("owned")
@@ -689,6 +689,10 @@ class SessionStore:
                                    + recovery_guidance(self, provider, row.get("task", "")))
             task = row.get("task") or row.get("candidate") or row.get("associated")
             if not task:
+                return
+            if row.get("status") == "creating" and not resolve_plan_file(self.task_path(task, exists=False)).is_file():
+                # A task whose plan was never written has no work to continue or to resume.
+                self.write(file, "inactive", last_task=task)
                 return
             if not ending and row.get("status") in {"owned", "creating"}:
                 from plan_state import parse_plan
@@ -831,11 +835,8 @@ def active_plan(root: Path | None = None) -> Path:
 
 def candidate_context(store: SessionStore, task: str, adapter: str, compact: bool) -> str:
     plan = resolve_plan_file(store.task_path(task))
-    content = re.sub(r"<!--.*?-->", "", plan.read_text(), flags=re.S)
-    def section(name):
-        found = re.search(r"^## " + re.escape(name) + r"\s*\n(.*?)(?=^## |\Z)", content, re.M | re.S)
-        return found.group(1).strip()[:700] if found else ""
-    goal, task_identity = section("Goal"), section("Task Identity")
+    from plan_state import section_or_empty
+    goal, task_identity = section_or_empty(plan, "Goal")[:700], section_or_empty(plan, "Task Identity")[:700]
     from hook_runtime import shell_quote
     root_arg, adapter_arg = shell_quote(str(store.root)), shell_quote(adapter)
     skill, target = shell_quote(str(SCRIPTS.parent / "SKILL.md")), shell_quote(str(plan))
@@ -866,7 +867,7 @@ def candidate_context(store: SessionStore, task: str, adapter: str, compact: boo
             f"- AMBIGUOUS (it names this plan but you cannot tell which work, e.g. something the plan does not record like \"what I said yesterday\", or it could be this plan or separate work): "
             f"`{command} clarify {task}`, then ask and wait. It keeps the candidate and blocks work; do not release it. Asking costs one turn; binding the wrong work changes code.\n"
             f"- DISCUSSION ONLY (a question about this plan, this workflow, or your own behavior, with no implementation): `{command} discuss {task}`; it answers and stops cleanly with execution still gated.\n"
-            f"Read {skill} once this session before operational work, even if its rules are in your context: the gate observes tool calls. Reading it is allowed before bind.\n"
+            f"Read {skill} once this session before operational work, even if its rules are in your context: the gate observes tool calls, and loading the skill with the host's Skill tool counts. Reading it is allowed before bind.\n"
             f"After bind: `{state} overview {target}`, then only needed targeted reads; if restore.ok is false, `{state} restore-check {target}`. Reconcile user-authorized scope changes before implementation. After release, continue separately. Never release merely to bypass a gate.\n\n"
             f"Candidate '{task}' is not owned for this prompt: a previous prompt's bind does not carry forward. Non-goals still apply unless the user supersedes them.\n\n"
             f"## Task Identity\n{task_identity}\n\n## Goal\n{goal}")

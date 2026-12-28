@@ -15,6 +15,7 @@ import shutil
 import sys
 
 from global_commands import BIND_COMMANDS
+from plan_paths import resolve_plan_file
 
 
 def process_identity(pid: int) -> tuple[str, str]:
@@ -547,6 +548,6 @@ def end_tool(store, provider: str, session: str, payload: dict) -> bool:
             atomic_text(file.with_suffix(".tools"), json.dumps(pending))
             remember_native_tools(file, pending, native)
         if generation == row.get("generation", "legacy") and task:
-            if store.task_path(task, exists=False).exists():
+            if resolve_plan_file(store.task_path(task, exists=False)).is_file():
                 store.remember_read(file, task)
         return generation is None or generation == row.get("generation", "legacy")

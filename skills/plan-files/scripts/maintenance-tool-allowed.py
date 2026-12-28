@@ -219,21 +219,23 @@ PATH_KEYS = {
 PATH_LIST_KEYS = {"paths", "files", "targets", "target_paths"}
 
 
-def explicit_paths(value: object) -> list[str]:
-    """Return explicit path-like fields recursively, independent of tool name."""
+def explicit_paths(value: object, directory: str) -> list[str]:
+    """Return explicit path-like fields recursively, independent of tool name, as absolute paths."""
     paths: list[str] = []
     if isinstance(value, dict):
         for key, child in value.items():
             key_lower = str(key).lower()
             if key_lower in PATH_KEYS and isinstance(child, str):
-                paths.append(child)
+                # Serena's relative_path starts at the project root, wherever the session's shell stands.
+                base = os.getcwd() if key_lower == "relative_path" else directory
+                paths.append(os.path.join(base, child))
             elif key_lower in PATH_LIST_KEYS and isinstance(child, list):
-                paths.extend(item for item in child if isinstance(item, str))
+                paths.extend(os.path.join(directory, item) for item in child if isinstance(item, str))
             else:
-                paths.extend(explicit_paths(child))
+                paths.extend(explicit_paths(child, directory))
     elif isinstance(value, list):
         for child in value:
-            paths.extend(explicit_paths(child))
+            paths.extend(explicit_paths(child, directory))
     return paths
 
 
@@ -244,15 +246,16 @@ def patch_paths(tool_input: object) -> list[str]:
         paths.extend(
             path.strip()
             for path in re.findall(
-                r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", text, re.MULTILINE
+                r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$", text, re.MULTILINE
             )
         )
     return paths
 
 
-def mutation_targets(tool_input: object) -> list[str]:
-    """Collect recognizable writable targets without depending on tool identity."""
-    return list(dict.fromkeys(explicit_paths(tool_input) + patch_paths(tool_input)))
+def mutation_targets(tool_input: object, directory: str) -> list[str]:
+    """Collect recognizable writable targets as absolute paths, without depending on tool identity."""
+    patched = [os.path.join(directory, path) for path in patch_paths(tool_input)]
+    return list(dict.fromkeys(explicit_paths(tool_input, directory) + patched))
 
 
 def text_plan_paths(value: object) -> list[str]:
@@ -350,7 +353,11 @@ def _segment_has_mutation_intent(segment: Segment) -> bool:
         return True
     if any(shell_has_mutation_intent(command) for command in segment.substitutions):
         return True
-    words = _command_words(segment)
+    return _changes_named_files(_command_words(segment))
+
+
+def _changes_named_files(words: list[str]) -> bool:
+    """The command runs a program that changes the files it names, such as `mv` or `sed -i`."""
     start = _command_start(words)
     if start is None:
         return False
@@ -398,10 +405,13 @@ def extract_mutation_plan_id(payload: dict, project_root: Path) -> int:
     if not is_mutation_tool(tool_name, tool_input):
         return 1
     shell = tool_name.lower().rsplit("__", 1)[-1] in SHELL_TOOL_NAMES
-    targets = shell_write_targets(tool_input) if shell else mutation_targets(tool_input)
-    # After `cd`, a relative redirect target cannot be placed in this project.
-    if shell and not targets and not shell_changes_directory(tool_input):
-        targets = [path for path in redirect_targets(tool_input) if plan_id_for_path(path, project_root)]
+    targets = write_targets(payload)
+    if shell and not targets:
+        directory = call_directory(payload)
+        targets = [path for path in redirect_targets(tool_input, directory) if plan_id_for_path(path, project_root)]
+        # Naming a file to `rm` or `sed -i` does not create a plan.
+        targets += [path for path in changed_operands(tool_input, directory)
+                    if plan_id_for_path(path, project_root, allow_new=False)]
     if shell and _cat_heredoc_header(tool_input):
         return print_single_plan_id(plan_ids(targets, project_root))
     if targets or not shell:
@@ -420,7 +430,7 @@ def tool_class(payload: dict, plan_dir: Path) -> dict[str, object]:
     simple_name = tool_name.lower().rsplit("__", 1)[-1]
     tool_input = payload_tool_input(payload)
     mutation = is_mutation_tool(tool_name, tool_input)
-    targets = shell_write_targets(tool_input) if simple_name in SHELL_TOOL_NAMES else mutation_targets(tool_input)
+    targets = write_targets(payload)
     # Python planning helpers need no shell write verb or redirection. Classify
     # their scoped maintenance independently of the shell-mutation heuristic,
     # or even overview/final checks accrue risk and demand reopening a done plan.
@@ -824,23 +834,76 @@ def _cat_heredoc_header(tool_input: object) -> bool:
     return re.match(r"^\s*(?:/bin/|/usr/bin/)?cat\s+[^\n]*<<", shell_command_text(tool_input)) is not None
 
 
-def shell_write_targets(tool_input: object) -> list[str]:
-    target = literal_heredoc_target(tool_input) or literal_copy_target(tool_input)
+def write_targets(payload: dict) -> list[str]:
+    """Absolute paths of the files the call recognizably writes, from the directory it runs in."""
+    tool_input = payload_tool_input(payload)
+    tool_name = str(payload.get("tool_name") or payload.get("toolName") or "")
+    if tool_name.lower().rsplit("__", 1)[-1] in SHELL_TOOL_NAMES:
+        return shell_write_targets(tool_input, call_directory(payload))
+    return mutation_targets(tool_input, call_directory(payload))
+
+
+def shell_write_targets(tool_input: object, directory: str) -> list[str]:
+    target = literal_heredoc_target(tool_input) or literal_copy_target(tool_input, directory)
     if target is not None:
-        return [target]
+        return [os.path.join(directory, target)]
     # Even a rejected heredoc may contain patch markers as literal prose.
     # They cannot grant an invalid/mixed command the native-patch allowance.
-    return [] if _cat_heredoc_header(tool_input) else mutation_targets(tool_input)
+    return [] if _cat_heredoc_header(tool_input) else mutation_targets(tool_input, directory)
 
 
-def redirect_targets(tool_input: object) -> list[str]:
-    """Files a shell command writes through `>`, `>>` or `tee`."""
+def _placed_segments(tool_input: object, directory: str) -> list[tuple[Segment, str | None]]:
+    """Each segment with the directory it runs in, or None after a change the text does not spell out."""
     command = shell_command_text(tool_input)
     if "<<" in command:
         # The lines after a heredoc header are its body, not commands.
         command = command.partition("\n")[0]
-    targets: list[str] = []
+    placed = []
+    current: str | None = directory
     for segment in shell_segments(command) or []:
+        placed.append((segment, current))
+        words = _command_words(segment)
+        if words and Path(words[0]).name in DIRECTORY_CHANGERS | {"builtin"}:
+            current = _directory_after(words, current)
+        elif current != directory and ")" in _unquoted_redirects(segment):
+            current = None  # A subshell may have ended here, and its directory with it.
+    return placed
+
+
+def _directory_after(words: list[str], current: str | None) -> str | None:
+    """Where a `cd` or `pushd` leads from the current directory, or None when the text does not spell it out."""
+    if words[0] not in {"cd", "pushd"} or len(words) != 2 or re.search(r"^[-+]|[$`*?~\[{\x00]", words[1]):
+        return None
+    if os.path.isabs(words[1]):
+        return words[1]
+    if current is None:
+        return None
+    return os.path.join(current, words[1])
+
+
+def _absolute(paths: list[str], directory: str | None) -> list[str]:
+    """These paths from the directory; in an unknown one only absolute paths have a place."""
+    # The text does not tell what a substitution, marked by a null byte, expands to.
+    spelled_out = [path for path in paths if "\x00" not in path]
+    if directory is None:
+        return [path for path in spelled_out if os.path.isabs(path)]
+    return [os.path.join(directory, path) for path in spelled_out]
+
+
+def changed_operands(tool_input: object, directory: str) -> list[str]:
+    """Files a shell command names to a program that changes them, such as `mv` or `sed -i`."""
+    targets: list[str] = []
+    for segment, place in _placed_segments(tool_input, directory):
+        words = _command_words(segment)
+        if _changes_named_files(words):
+            targets.extend(_absolute([word for word in words if not word.startswith("-")], place))
+    return targets
+
+
+def redirect_targets(tool_input: object, directory: str) -> list[str]:
+    """Files a shell command writes through `>`, `>>` or `tee`."""
+    targets: list[str] = []
+    for segment, place in _placed_segments(tool_input, directory):
         try:
             lexer = shlex.shlex(segment.text, posix=True, punctuation_chars=";&|()<>")
             lexer.whitespace_split = True
@@ -848,16 +911,15 @@ def redirect_targets(tool_input: object) -> list[str]:
             words = list(lexer)
         except ValueError:
             continue
-        for index, word in enumerate(words[:-1]):
-            if word in {">", ">>"}:
-                targets.append(words[index + 1])
+        written = [words[index + 1] for index, word in enumerate(words[:-1]) if word in {">", ">>"}]
         start = _command_start(words)
         if start is not None and os.path.basename(words[start]) == "tee":
-            targets.extend(word for word in words[start + 1:] if not word.startswith("-"))
+            written.extend(word for word in words[start + 1:] if not word.startswith("-"))
+        targets.extend(_absolute(written, place))
     return targets
 
 
-def literal_copy_target(tool_input: object) -> str | None:
+def literal_copy_target(tool_input: object, directory: str) -> str | None:
     segments = shell_segments(shell_command_text(tool_input))
     if not segments or len(segments) != 1 or segments[0].substitutions or segments[0].terminator:
         return None
@@ -875,15 +937,15 @@ def literal_copy_target(tool_input: object) -> str | None:
         operands = operands[1:]
     if executable in {"cp", "/bin/cp", "/usr/bin/cp"} and len(operands) == 2:
         source, target = operands
-        if source.startswith("-") or target.startswith("-") or not Path(source).is_file():
+        if source.startswith("-") or target.startswith("-") or not Path(directory, source).is_file():
             return None
-        destination = Path(target)
+        destination = Path(directory, target)
         if destination.is_dir():
             destination /= Path(source).name
         return str(destination)
     if executable in {"cat", "/bin/cat", "/usr/bin/cat"} and len(operands) == 3 and operands[1] in {">", ">>"}:
         source, _, target = operands
-        if not source.startswith("-") and Path(source).is_file() and target not in {">", ">>", "<"}:
+        if not source.startswith("-") and Path(directory, source).is_file() and target not in {">", ">>", "<"}:
             return target
     return None
 
@@ -1319,10 +1381,10 @@ def _resolve_op_class(classes: set[str]) -> str:
     return "unknown"
 
 
-def _shell_plan_op_class(command: str, plan_dir: Path) -> str:
-    target = literal_heredoc_target(command) or literal_copy_target(command)
+def _shell_plan_op_class(command: str, plan_dir: Path, directory: str) -> str:
+    target = literal_heredoc_target(command) or literal_copy_target(command, directory)
     if target is not None:
-        return _plan_file_op_class(target, plan_dir)
+        return _plan_file_op_class(os.path.join(directory, target), plan_dir)
     segments = shell_segments(command)
     if segments is None:
         return "unknown"
@@ -1361,11 +1423,11 @@ def plan_op_class(payload: dict, plan_dir: Path) -> str:
     name = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
     simple = name.rsplit("__", 1)[-1]
     if simple in SHELL_TOOL_NAMES:
-        return _shell_plan_op_class(shell_command_text(tool_input), plan_dir)
+        return _shell_plan_op_class(shell_command_text(tool_input), plan_dir, call_directory(payload))
     if only_reads_or_converses(payload):
         return "read"
     return _resolve_op_class({_plan_file_op_class(path, plan_dir)
-                              for path in mutation_targets(tool_input)})
+                              for path in write_targets(payload)})
 
 
 def non_mutating_shell(payload: dict) -> bool:
@@ -1487,10 +1549,21 @@ def is_read_only_call(payload: dict) -> bool:
 
 def payload_cwd(payload: dict) -> str:
     """The directory the tool call runs in, as the host reports it, or "" when unknown."""
+    reported = [payload.get("cwd")]
     tool_input = payload_tool_input(payload)
-    if isinstance(tool_input, dict) and (tool_input.get("workdir") or tool_input.get("cwd")):
-        return tool_input.get("workdir") or tool_input.get("cwd")
-    return payload.get("cwd") or ""
+    if isinstance(tool_input, dict):
+        reported.append(tool_input.get("workdir") or tool_input.get("cwd"))
+    directory = ""
+    for place in reported:
+        # Another tool may use these field names for something that is not a path.
+        if isinstance(place, str):
+            directory = os.path.join(directory, place)
+    return directory
+
+
+def call_directory(payload: dict) -> str:
+    """Where the call's relative paths start: the reported directory, else the project root this process runs in."""
+    return os.path.join(os.getcwd(), payload_cwd(payload))
 
 
 def names_skill_document(payload: dict, skill_md: str) -> bool:
@@ -1505,7 +1578,7 @@ def names_skill_document(payload: dict, skill_md: str) -> bool:
     candidates = list(strings(tool_input))
     for segment in shell_segments(shell_command_text(tool_input)) or []:
         candidates.extend(segment.argv)
-    cwd = payload_cwd(payload) or os.getcwd()
+    cwd = call_directory(payload)
     for candidate in candidates:
         path = os.path.expanduser(candidate)
         if not os.path.isabs(path):
@@ -1515,14 +1588,14 @@ def names_skill_document(payload: dict, skill_md: str) -> bool:
     return False
 
 
-def outside_every_plan(tool_input: object, project_root: Path) -> bool:
+def outside_every_plan(payload: dict, project_root: Path) -> bool:
     """True when every recognized write target lies outside the plan root.
 
     A discussion lease protects the plan, not the filesystem, so a report the
     user asked for may be written. Unrecognizable targets return False: a shell
     command's writes cannot be located, so it cannot be cleared this way.
     """
-    targets = shell_write_targets(tool_input)
+    targets = write_targets(payload)
     if not targets:
         return False
     root = Path(os.path.realpath(project_root / "tmp/plan-files"))
@@ -1559,8 +1632,7 @@ def main() -> int:
         payload = load_payload()
         if payload is None:
             return 1
-        return 0 if outside_every_plan(payload_tool_input(payload),
-                                       Path(os.path.realpath(sys.argv[2]))) else 1
+        return 0 if outside_every_plan(payload, Path(os.path.realpath(sys.argv[2]))) else 1
     if len(sys.argv) == 3 and sys.argv[1] == "names-skill-doc":
         payload = load_payload()
         print("1" if payload is not None and names_skill_document(payload, sys.argv[2]) else "", end="")
@@ -1643,7 +1715,7 @@ def main() -> int:
         if bash_is_read_only(tool_input):
             return 0
 
-    targets = shell_write_targets(tool_input) if simple_name in SHELL_TOOL_NAMES else mutation_targets(tool_input)
+    targets = write_targets(payload)
     if targets:
         return 0 if all(inside(path, plan_dir) for path in targets) else 1
     # Other shell commands' write targets are not parseable, so a plan path appearing

@@ -206,7 +206,7 @@ def _placeholder(value: str, *, allow_none: bool = False) -> bool:
     return not bool(re.search(r"[a-z0-9]", normalized))
 
 
-def _section_or_empty(path: Path, heading: str) -> str:
+def section_or_empty(path: Path, heading: str) -> str:
     try:
         return section_text(path, heading)
     except (OSError, ValueError):
@@ -215,9 +215,9 @@ def _section_or_empty(path: Path, heading: str) -> str:
 
 def scope_review(plan: Path) -> dict[str, str]:
     """Goal and Non-goals to re-read when a phase resumes or the plan closes."""
-    identity = _section_or_empty(plan, "Task Identity")
+    identity = section_or_empty(plan, "Task Identity")
     return {
-        "goal": _section_or_empty(plan, "Goal"),
+        "goal": section_or_empty(plan, "Goal"),
         "non_goals": _field_value(identity, "Non-goals"),
         "hint": "Confirm Goal and Non-goals match the work now authorized or delivered; "
                 "edit those sections in the plan if they no longer do.",
@@ -273,7 +273,7 @@ def handoff_freshness_payload(plan_dir: Path, now: datetime | None = None) -> di
 
 
 def external_evidence_freshness(plan: Path, now: datetime | None = None) -> dict[str, object]:
-    verification = _section_or_empty(plan, "Verification")
+    verification = section_or_empty(plan, "Verification")
     current = now or datetime.now(timezone.utc)
     entries: list[dict[str, object]] = []
     issues: list[str] = []
@@ -774,7 +774,7 @@ def restore_payload(plan: Path) -> dict[str, object]:
         "Phases",
         "repair the plan format: " + explain_issues(state.issues),
     )
-    goal = _section_or_empty(plan, "Goal")
+    goal = section_or_empty(plan, "Goal")
     record(
         "goal",
         not _placeholder(goal),
@@ -784,7 +784,7 @@ def restore_payload(plan: Path) -> dict[str, object]:
         "replace Goal with one concise, specific end state",
     )
 
-    identity = _section_or_empty(plan, "Task Identity")
+    identity = section_or_empty(plan, "Task Identity")
     identity_fields = {
         "deliverable": ("Deliverable", False),
         "anchors": ("Anchors", True),
@@ -801,7 +801,7 @@ def restore_payload(plan: Path) -> dict[str, object]:
             f"set '- {label}:' to a concrete value" + (" or explicit none" if allow_none else ""),
         )
 
-    resume = _section_or_empty(plan, "Resume Checkpoint")
+    resume = section_or_empty(plan, "Resume Checkpoint")
     next_action = _field_value(resume, "Next action")
     next_action_ok = not _placeholder(next_action, allow_none=not state.active_item)
     if state.active_item and not re.search(rf"\b{re.escape(state.active_item)}\b", next_action, re.IGNORECASE):
@@ -847,7 +847,7 @@ def restore_payload(plan: Path) -> dict[str, object]:
         "set Active Item to exactly one unchecked P/V ID in Current Phase",
     )
 
-    verification = _section_or_empty(plan, "Verification")
+    verification = section_or_empty(plan, "Verification")
     record(
         "verification",
         not _placeholder(verification),
@@ -858,7 +858,7 @@ def restore_payload(plan: Path) -> dict[str, object]:
     )
 
     decisions = plan.parent / "decisions.md"
-    active_decisions = _section_or_empty(decisions, "Active Decisions")
+    active_decisions = section_or_empty(decisions, "Active Decisions")
     record(
         "active_decisions",
         _active_decisions_ready(active_decisions),
@@ -869,7 +869,7 @@ def restore_payload(plan: Path) -> dict[str, object]:
     )
 
     findings = plan.parent / "findings.md"
-    findings_summary = _section_or_empty(findings, "Current Summary")
+    findings_summary = section_or_empty(findings, "Current Summary")
     record(
         "findings_summary",
         not _placeholder(findings_summary),
