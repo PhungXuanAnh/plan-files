@@ -4,11 +4,10 @@ from __future__ import annotations
 import json
 import os
 import sys
-import traceback
 from datetime import datetime
 
 from feedback_transport import feedback_path, render
-from hook_runtime import preserved_process_state
+from hook_runtime import classify, log_failure, preserved_process_state
 from session_state import SessionError, SessionStore, project_root, remembered_project_roots
 from session_runtime import (begin_collection, begin_tool, end_tool, reconcile_background, reconcile_notifications,
                              reconcile_tool_results, reconcile_turn_end, turn_id)
@@ -55,8 +54,8 @@ def handle(event: str, provider: str, arguments: list[str], raw: str) -> str:
         return "{}\n"
     try:
         output = run_policy(event, provider, arguments, raw, payload)
-    except Exception:  # The policy used to be a separate Bash process: its failure gave no decision and no receipt.
-        traceback.print_exc()
+    except Exception as error:  # noqa: BLE001 - see "Failure policy" in references/routing-and-hooks.md
+        log_failure(event, provider, error)
         return "{}\n"
     if event == "pre" and enabled:
         response = json.loads(output or "{}")
@@ -95,15 +94,33 @@ def run_policy(event: str, provider: str, arguments: list[str], raw: str, payloa
         return agent_stop([provider, *arguments], raw, payload)
 
 
-def lifecycle(event: str, provider: str, arguments: list[str], raw: str) -> str:
+def plan_at_stake(provider: str, raw: str) -> bool:
+    """Whether this session's record names a plan, or cannot tell."""
     try:
-        with remembered_project_roots():
+        payload = json.loads(raw)
+    except ValueError:
+        return False
+    session = payload.get("session_id") or payload.get("sessionId") if isinstance(payload, dict) else None
+    if not session:
+        return False
+    try:
+        store = SessionStore(project_root())
+        row = store.read(store.route(provider, session))
+    except (SessionError, OSError):
+        return True
+    return bool(row.get("task") or row.get("candidate") or row.get("associated"))
+
+
+def lifecycle(event: str, provider: str, arguments: list[str], raw: str) -> str:
+    with remembered_project_roots():
+        try:
             return handle(event, provider, arguments, raw)
-    except (SessionError, OSError, ValueError, IndexError) as error:
-        if event == "pre":
-            return json.dumps({"decision": "block", "reason": f"[plan-files] lifecycle check failed: {error}"}) + "\n"
-        print(f"plan-files lifecycle: {error}", file=sys.stderr)
-        return "{}\n"
+        except (SessionError, OSError, ValueError, IndexError) as error:
+            log_failure(event, provider, error)
+            if event == "pre" and plan_at_stake(provider, raw) and not classify("read-only", stdin=raw).ok:
+                return json.dumps({"decision": "block", "reason": f"[plan-files] lifecycle check failed: {error}"}) + "\n"
+            print(f"plan-files lifecycle: {error}", file=sys.stderr)
+            return "{}\n"
 
 
 def main() -> int:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # skill: internal (run by hooks and adapters, not by the agent)
-"""Plan structure checks and the model-facing warnings every hook event shares.
+"""Plan checks and the model-facing warnings every hook event shares, on top of plan_state's parser.
 
 Usage (the shell API in hook-common.sh delegates here):
   hook_plan_checks.py count-phases PLAN_FILE        total complete in_progress pending blocked deferred
@@ -20,103 +20,29 @@ import sys
 from typing import NamedTuple
 
 from hook_runtime import doc_path, helper_command, plan_file, plan_state, script_path, shell_quote
+from plan_state import SETTLED, Phase, PlanState, explain_issue, parse_plan, visible_lines
 
-STATUS_PATTERNS = (
-    ("complete", re.compile(r"\*\*Status:\*\*\s*complete([^a-zA-Z_]|$)")),
-    ("in_progress", re.compile(r"\*\*Status:\*\*\s*in_progress([^a-zA-Z_]|$)")),
-    ("pending", re.compile(r"\*\*Status:\*\*\s*pending([^a-zA-Z_]|$)")),
-    ("blocked", re.compile(r"\*\*Status:\*\*\s*blocked\s*\(\s*[^)\s][^)]*\)")),
-    ("deferred", re.compile(r"\*\*Status:\*\*\s*deferred\s*\(\s*[^)\s][^)]*\)")),
-)
-STRICT_STATUS_LINE = re.compile(
-    r"^\s*-\s+\*\*Status:\*\*\s*((complete|in_progress|pending)\s*"
-    r"|(blocked|deferred)\s*\(\s*[^)\s].*\)\s*)$")
-PHASE_HEADING = re.compile(r"^### Phase\s+\d+:\s+\S")
-PHASE_HEADING_PREFIX = re.compile(r"^### Phase\s+\d+:\s+")
-CURRENT_PHASE_BODY = re.compile(r"^Phase\s+\d+\s*$")
-SETTLED = ("complete", "blocked", "deferred")
+STATUS_ISSUES = ("BLOCKED_NO_REASON", "DEFERRED_NO_REASON", "PHASE_STATUS_INVALID")
+PROFILE_LINE = re.compile(r"\*\*Profile:\*\*\s*(A|B|C)\s*$")
 
 
-def read_lines(path: str | Path) -> list[str]:
+def read_plan(plan: str | Path) -> PlanState | None:
+    """The parsed plan, or None when the file is missing or is not UTF-8 text."""
     try:
-        return Path(path).read_text(errors="replace").splitlines()
-    except OSError:
-        return []
-
-
-def uncommented_lines(lines: list[str]) -> list[str]:
-    """Lines outside HTML comments; a line that opens or closes a comment is dropped whole."""
-    kept = []
-    in_comment = False
-    for line in lines:
-        if "<!--" in line:
-            in_comment = True
-        if in_comment:
-            if "-->" in line:
-                in_comment = False
-            continue
-        kept.append(line)
-    return kept
-
-
-def visible_lines(lines: list[str]) -> list[str]:
-    """Lines with every comment line blanked, keeping line positions (plan_state.visible_lines)."""
-    visible = []
-    in_comment = False
-    for line in lines:
-        if "<!--" in line:
-            in_comment = True
-        visible.append("" if in_comment else line)
-        if in_comment and "-->" in line:
-            in_comment = False
-    return visible
-
-
-def line_status(line: str) -> str:
-    for status, pattern in STATUS_PATTERNS:
-        if pattern.search(line):
-            return status
-    return ""
-
-
-class PhaseSummary:
-    """One `### Phase` block: number, status, unchecked item count and first unchecked text."""
-
-    def __init__(self, number: str):
-        self.number = number
-        self.status = ""
-        self.unchecked = 0
-        self.first_unchecked = ""
-
-
-def phase_summaries(lines: list[str]) -> list[PhaseSummary]:
-    """One entry per `### Phase` block, from its heading to the next ### or ## heading."""
-    phases: list[PhaseSummary] = []
-    current: PhaseSummary | None = None
-    for line in uncommented_lines(lines):
-        if line.startswith("### Phase"):
-            number = re.search(r"Phase\s+(\d+)", line)
-            current = PhaseSummary(number.group(1) if number else "")
-            phases.append(current)
-            continue
-        if line.startswith("### ") or line.startswith("## "):
-            current = None
-            continue
-        if current is None:
-            continue
-        if line.startswith("- [ ]"):
-            current.unchecked += 1
-            if not current.first_unchecked:
-                current.first_unchecked = truncate(re.sub(r"^- \[ \] *", "", line).replace("\t", " "), 200)
-            continue
-        if not current.status:
-            current.status = line_status(line)
-    return phases
+        return parse_plan(Path(plan))
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 class PhaseCounts:
-    def __init__(self):
-        self.total = self.complete = self.in_progress = self.pending = self.blocked = self.deferred = 0
+    def __init__(self, state: PlanState | None):
+        statuses = [phase.status for phase in state.phases] if state else []
+        self.total = len(statuses)
+        self.complete = statuses.count("complete")
+        self.in_progress = statuses.count("in_progress")
+        self.pending = statuses.count("pending")
+        self.blocked = statuses.count("blocked")
+        self.deferred = statuses.count("deferred")
 
     @property
     def settled(self) -> int:
@@ -126,158 +52,88 @@ class PhaseCounts:
         return f"{self.total} {self.complete} {self.in_progress} {self.pending} {self.blocked} {self.deferred}"
 
 
-def count_phases(lines: list[str]) -> PhaseCounts:
-    counts = PhaseCounts()
-    for phase in phase_summaries(lines):
-        counts.total += 1
-        if phase.status:
-            setattr(counts, phase.status, getattr(counts, phase.status) + 1)
-    return counts
-
-
 def truncate(text: str, limit: int) -> str:
     return text[:limit] + "..." if len(text) > limit else text
 
 
 def section_body(lines: list[str], heading: str) -> list[str]:
-    """Lines of the first `## <heading>` section, up to the next `## ` heading."""
-    pattern = re.compile(rf"^## {re.escape(heading)}\s*$")
+    """Non-blank lines of the first `## <heading>` section, up to the next `## ` heading."""
     body = []
     capturing = False
     for line in lines:
-        if pattern.match(line):
+        if line.rstrip() == f"## {heading}":
             capturing = True
             continue
         if capturing and line.startswith("## "):
             break
-        if capturing:
+        if capturing and line.strip():
             body.append(line)
     return body
 
 
-def current_phase_pointer(lines: list[str]) -> str:
+def current_phase_pointer(state: PlanState | None) -> str:
     """The exact `Phase N` pointer of `## Current Phase`, or an empty string."""
-    body = []
-    in_comment = False
-    for line in section_body(lines, "Current Phase"):
-        if "<!--" in line:
-            in_comment = True
-        if not in_comment and line.strip():
-            body.append(line)
-        if in_comment and "-->" in line:
-            in_comment = False
-    if len(body) == 1 and CURRENT_PHASE_BODY.match(body[0]):
-        return body[0]
-    return ""
+    if state is None or state.current_phase is None:
+        return ""
+    return f"Phase {state.current_phase}"
 
 
-def phase_lines_in_section(visible: list[str]) -> list[str]:
-    return [line for line in section_body(visible, "Phases") if line.startswith("### Phase")]
+def layout_valid(visible: list[str]) -> bool:
+    """One Current Phase, then one Phases section that holds every phase heading."""
+    headings = [line.rstrip() for line in visible if line.startswith("## ")]
+    if headings.count("## Current Phase") != 1 or headings.count("## Phases") != 1:
+        return False
+    if headings.index("## Current Phase") > headings.index("## Phases"):
+        return False
+    inside = [line for line in section_body(visible, "Phases") if line.startswith("### Phase")]
+    everywhere = [line for line in visible if line.startswith("### Phase")]
+    return len(inside) == len(everywhere)
 
 
-def format_issues(path: str) -> list[str]:
+def current_phase_valid(state: PlanState, visible: list[str]) -> bool:
+    """Current Phase names an existing phase; it may be empty only while no phase has started."""
+    if state.current_phase is not None:
+        return state.phase(state.current_phase) is not None
+    if section_body(visible, "Current Phase"):
+        return False
+    return all(phase.status in {"", "pending"} for phase in state.phases)
+
+
+def profile_issue(visible: list[str]) -> str:
+    headings = [line for line in visible if line.rstrip() == "## Workflow Profile"]
+    if len(headings) != 1:
+        return "PROFILE_MISSING"
+    for line in section_body(visible, "Workflow Profile"):
+        if "**Profile:**" in line:
+            return "" if PROFILE_LINE.search(line) else "PROFILE_UNFILLED"
+    return "PROFILE_UNFILLED"
+
+
+def format_issues(state: PlanState | None) -> list[str]:
     """Every structural, status and profile issue code of a plan, in reporting order."""
-    lines = read_lines(path)
-    counts = count_phases(lines)
-    visible = visible_lines(lines)
+    if state is None:
+        return ["PLAN_UNREADABLE"]
+    visible = visible_lines(state.lines)
     issues: list[str] = []
-
-    def add(code: str) -> None:
-        if code not in issues:
+    if "PHASE_HEADING_INVALID" in state.issues:
+        issues.append("PHASE_HEADING_INVALID")
+    if not layout_valid(visible):
+        issues.append("SECTION_LAYOUT_INVALID")
+    else:
+        if not current_phase_valid(state, visible):
+            issues.append("CURRENT_PHASE_INVALID")
+        if not state.phases:
+            issues.append("NO_PHASES")
+    for code in STATUS_ISSUES:
+        if code in state.issues:
             issues.append(code)
-
-    current_headings = [index for index, line in enumerate(visible) if re.match(r"^## Current Phase\s*$", line)]
-    phases_headings = [index for index, line in enumerate(visible) if re.match(r"^## Phases\s*$", line)]
-    layout_bad = len(current_headings) != 1 or len(phases_headings) != 1
-    if not layout_bad and current_headings[0] >= phases_headings[0]:
-        layout_bad = True
-
-    for line in visible:
-        if line.startswith("### Phase") and not PHASE_HEADING.match(line):
-            add("PHASE_HEADING_INVALID")
-        if re.match(r"^### Phase.*\[(complete|in_progress|pending)\]\s*$", line):
-            add("PHASE_HEADING_INVALID")
-
-    if not layout_bad and len(phase_lines_in_section(visible)) != counts.total:
-        layout_bad = True
-    if layout_bad:
-        add("SECTION_LAYOUT_INVALID")
-    else:
-        add_current_phase_issue(visible, counts, add)
-
-    no_reason = False
-    status_lines = [line for line in visible if re.search(r"\*\*Status:\*\*\s*blocked", line)]
-    if any(not STATUS_PATTERNS[3][1].search(line) for line in status_lines):
-        add("BLOCKED_NO_REASON")
-        no_reason = True
-    bare_deferred = re.compile(r"\*\*Status:\*\*\s*deferred(\s*\(\s*\)|\s*$|\s+[^(])")
-    deferred_lines = [line for line in visible if re.search(r"\*\*Status:\*\*\s*deferred", line)]
-    if (any(bare_deferred.search(line) for line in visible)
-            and any(not STATUS_PATTERNS[4][1].search(line) for line in deferred_lines)):
-        add("DEFERRED_NO_REASON")
-        no_reason = True
-
-    if counts.total == 0:
-        add("NO_PHASES")
-    # A bare blocked/deferred marker is also an unrecognized status; the specific code above says more.
-    if not no_reason and phase_status_invalid(visible):
-        add("PHASE_STATUS_INVALID")
-
-    profile_headings = [line for line in visible if re.match(r"^## Workflow Profile\s*$", line)]
-    if len(profile_headings) != 1:
-        add("PROFILE_MISSING")
-    else:
-        profile_line = ""
-        for line in section_body(visible, "Workflow Profile"):
-            if "**Profile:**" in line:
-                profile_line = line
-                break
-        if not re.search(r"\*\*Profile:\*\*\s*(A|B|C)\s*$", profile_line):
-            add("PROFILE_UNFILLED")
-
-    item_issue = item_contract_issue(path)
-    if item_issue:
-        add(item_issue)
+    profile = profile_issue(visible)
+    if profile:
+        issues.append(profile)
+    # Later parser issues are often consequences of the first one.
+    if state.issues and state.issues[0] not in issues:
+        issues.append(state.issues[0])
     return issues
-
-
-def add_current_phase_issue(visible: list[str], counts: PhaseCounts, add) -> None:
-    body = [line for line in section_body(visible, "Current Phase") if line.strip()]
-    if len(body) > 1:
-        add("CURRENT_PHASE_INVALID")
-    elif body:
-        if not CURRENT_PHASE_BODY.match(body[0]):
-            add("CURRENT_PHASE_INVALID")
-            return
-        number = re.search(r"\d+", body[0]).group(0)
-        target = re.compile(rf"^### Phase\s+{number}:\s+")
-        if not any(target.match(line) for line in phase_lines_in_section(visible)):
-            add("CURRENT_PHASE_INVALID")
-    elif counts.in_progress or counts.complete or counts.blocked or counts.deferred:
-        add("CURRENT_PHASE_INVALID")
-
-
-def phase_status_invalid(visible: list[str]) -> bool:
-    """Some strict `### Phase N: Title` block lacks exactly one strict status line."""
-    markers = None
-    for line in visible + ["## "]:
-        if PHASE_HEADING_PREFIX.match(line) or line.startswith("### ") or line.startswith("## "):
-            if markers is not None and markers != 1:
-                return True
-            markers = 0 if PHASE_HEADING_PREFIX.match(line) else None
-            continue
-        if markers is not None and STRICT_STATUS_LINE.match(line):
-            markers += 1
-    return False
-
-
-def item_contract_issue(path: str) -> str:
-    result = plan_state("validate", path)
-    if result.returncode == 2 and result.output:
-        return result.output
-    if not result.ok:
-        return "ITEM_STATE_TOOL_UNAVAILABLE"
-    return ""
 
 
 def format_message(issue: str, plan: str) -> str:
@@ -288,7 +144,7 @@ def format_message(issue: str, plan: str) -> str:
         "CURRENT_PHASE_INVALID": f'FORMAT CONTRACT VIOLATION in {plan}: the non-comment body of "## Current Phase" must be empty or exactly "Phase N" naming a phase that exists under "## Phases". Empty is valid ONLY while no phase has ever been complete, in_progress, blocked, or deferred (true discussion/never-started mode) — once any phase has been resolved, Current Phase must name the last resolved phase (e.g. "Phase 10"), even if that phase is complete. Set it to the correct "Phase N" instead of leaving it empty.',
         "PHASE_HEADING_INVALID": f'FORMAT CONTRACT VIOLATION in {plan}: every phase heading must be exactly "### Phase N: Title" with an integer, colon, and non-empty title.',
         "NO_PHASES": f'FORMAT CONTRACT VIOLATION in {plan}: 0 phases detected. Required heading format is exactly "### Phase N: Title" (level-3, colon, no decorations, no backticks), and each phase MUST have one recognized status. See {skill} > FORMAT CONTRACT. Fix the plan file headings/status markers, then continue.',
-        "PHASE_STATUS_INVALID": f'FORMAT CONTRACT VIOLATION in {plan}: every phase must have exactly one recognized "- **Status:**" body line.',
+        "PHASE_STATUS_INVALID": f'FORMAT CONTRACT VIOLATION in {plan}: every phase must have exactly one recognized "- **Status:**" body line, unindented and with nothing after the status or its parenthesised reason.',
         "BLOCKED_NO_REASON": f'FORMAT CONTRACT VIOLATION in {plan}: "**Status:** blocked" requires a non-empty parenthesised reason. Use "- **Status:** blocked (external dependency)" only when a genuine external dependency prevents progress. Do not use it to silence the hook after a transient error.',
         "DEFERRED_NO_REASON": f'FORMAT CONTRACT VIOLATION in {plan}: "**Status:** deferred" requires a non-empty parenthesised reason. Use "- **Status:** deferred (user-directed reason)" only when the user explicitly postpones the phase. Do not use it to silence the hook after a transient error.',
         "PROFILE_MISSING": f'MISSING SECTION in {plan}: "## Workflow Profile" not found. This section is REQUIRED before implementation begins. It declares the agent handoff point: Profile A = PR-Handoff (stop after CI green), B = Staging-Verified (stop after staging E2E), C = Research/Document (no code/PR). Add it between "## Current Phase" and "## Phases", with "**Profile:** A" (or B or C) filled in. See {skill} > Workflow Profile.',
@@ -301,65 +157,70 @@ def format_message(issue: str, plan: str) -> str:
         "ITEM_PHASE_MISMATCH": f'OUTCOME-ITEM CONTRACT VIOLATION in {plan}: a checkbox ID phase number does not match the "### Phase N" heading it is written under (for example "[P2.1]" appearing inside "### Phase 3"). Either correct the ID phase number to match its heading, or move the checkbox into the phase its ID names.',
         "ITEM_EVIDENCE_MISSING": f'OUTCOME-ITEM CONTRACT VIOLATION in {plan}: every phase checkbox, including completed work, requires an indented "  - Evidence: ..." line directly beneath it. Add one immediately after the checkbox line, for example "  - Evidence: pending" while the item is unchecked.',
         "CHECKED_ITEM_EVIDENCE_PENDING": f'OUTCOME-ITEM CONTRACT VIOLATION in {plan}: an item is checked "[x]" but its Evidence line is still a placeholder (empty, "pending", "none", "n/a", "todo", or "tbd"). Replace it with concrete non-placeholder evidence — a command result, UI/API state, test result, or artifact reference — before the item may stay checked, or uncheck it if the work is not actually done.',
-        "ITEM_STATE_TOOL_UNAVAILABLE": f'ENVIRONMENT ISSUE while validating outcome items in {plan}: python3 or {script_path("plan_state.py")} could not be run (missing python3 on PATH, or the skill scripts directory is not intact). This is not a plan-content problem — fix the environment and retry; do not edit the plan to work around it.',
+        "PLAN_UNREADABLE": f'PLAN UNREADABLE: {plan} cannot be read as UTF-8 text. Restore the file or fix its encoding with a native Edit/Write before other work.',
     }
-    return messages.get(issue, "")
+    return messages.get(issue) or f"FORMAT CONTRACT VIOLATION in {plan}: {explain_issue(issue)}."
 
 
-def integrity_warning(plan: str) -> str:
+def unchecked_items(phase: Phase) -> list[str]:
+    """Unchecked items as the plan spells them, without the checkbox."""
+    texts = []
+    for item in phase.items:
+        if not item.checked:
+            texts.append(f"[{item.item_id}] {item.text}" if item.item_id else item.text)
+    return texts
+
+
+def integrity_warning(plan: str, state: PlanState | None) -> str:
     """Stop-invalid plan state, also enforced before tools and repeated after them."""
-    lines = read_lines(plan)
-    counts = count_phases(lines)
-    pointer = current_phase_pointer(lines)
-    parts = [f"{format_message(code, plan)} Fix the plan structure, then continue." for code in format_issues(plan)]
-
-    summaries = phase_summaries(lines)
-    for phase in summaries:
-        if phase.number and phase.status == "complete" and phase.unchecked > 0:
-            parts.append(f"STATUS LIES in {plan}: Phase {phase.number} is marked '**Status:** complete' but still has {phase.unchecked} unchecked '- [ ]' item(s). First: {phase.first_unchecked} | Either (a) finish the items and check the boxes, or (b) demote the phase to '**Status:** in_progress' and update '## Current Phase' to Phase {phase.number}, or (c) split the remaining items into a new '### Phase N+1: ...' with '**Status:** pending'. Do not stop with unchecked items inside a 'complete' phase.")
-            break
-
-    # A pointer at a settled phase is stale only while another phase is still actionable.
-    if pointer and counts.settled < counts.total:
-        current_number = re.search(r"\d+", pointer).group(0)
-        current_status = ""
-        next_incomplete = ""
-        for phase in summaries:
-            if not phase.number:
-                continue
-            if phase.number == current_number:
-                current_status = phase.status
-            if not next_incomplete and phase.status not in SETTLED:
-                next_incomplete = f"Phase {phase.number}"
-        if current_status in SETTLED and next_incomplete:
-            parts.append(f"STALE '## Current Phase' in {plan}: it points at settled {pointer}, but {next_incomplete} is actionable. Add its outcome items while it is pending, then run python3 {script_path('plan_checkpoint.py')} start <first-item-id>; this moves Current Phase, Active Item, status, and Resume Checkpoint together. For a new phase use python3 {script_path('plan_edit.py')} --expected-fingerprint <file-sha256> phase-add --title '<title>' --item '<outcome>' --start. Do not set an empty phase to in_progress or edit the execution fields separately.")
-
-    # Unchecked work renamed to `### Step N:` would be invisible to every phase scan.
-    heading = non_phase_work(lines)
-    if heading:
-        parts.append(f"FORMAT CONTRACT VIOLATION in {plan}: heading '### {heading}' contains unchecked '- [ ]' work items but is NOT a recognized phase heading. The ONLY heading form recognized as work is '### Phase N: Title' (level-3, the literal word 'Phase', a number, a colon). Rename it to a valid phase and add one recognized status. Do NOT stop until every block of unchecked work lives under a '### Phase N:' heading.")
-
+    parts = [f"{format_message(code, plan)} Fix the plan structure, then continue." for code in format_issues(state)]
+    if state is not None:
+        parts.extend(warning for warning in (status_lie(plan, state), stale_pointer(plan, state),
+                                             hidden_work(plan, state)) if warning)
     if not parts:
         return ""
     combined = "\n".join(f"({index}/{len(parts)}) {part}" for index, part in enumerate(parts, 1))
     return f"[plan-files] {combined}"
 
 
-def non_phase_work(lines: list[str]) -> str:
+def status_lie(plan: str, state: PlanState) -> str:
+    """The first complete phase that still holds unchecked items."""
+    for phase in state.phases:
+        unchecked = unchecked_items(phase)
+        if phase.status == "complete" and unchecked:
+            return f"STATUS LIES in {plan}: Phase {phase.num} is marked '**Status:** complete' but still has {len(unchecked)} unchecked '- [ ]' item(s). First: {truncate(unchecked[0], 200)} | Either (a) finish the items and check the boxes, or (b) demote the phase to '**Status:** in_progress' and update '## Current Phase' to Phase {phase.num}, or (c) split the remaining items into a new '### Phase N+1: ...' with '**Status:** pending'. Do not stop with unchecked items inside a 'complete' phase."
+    return ""
+
+
+def stale_pointer(plan: str, state: PlanState) -> str:
+    """Current Phase names a settled phase while another phase is still actionable."""
+    current = state.phase(state.current_phase) if state.current_phase is not None else None
+    if current is None or current.status not in SETTLED:
+        return ""
+    for phase in state.phases:
+        if phase.status not in SETTLED:
+            return f"STALE '## Current Phase' in {plan}: it points at settled Phase {current.num}, but Phase {phase.num} is actionable. Add its outcome items while it is pending, then run python3 {script_path('plan_checkpoint.py')} start <first-item-id>; this moves Current Phase, Active Item, status, and Resume Checkpoint together. For a new phase use python3 {script_path('plan_edit.py')} --expected-fingerprint <file-sha256> phase-add --title '<title>' --item '<outcome>' --start. Do not set an empty phase to in_progress or edit the execution fields separately."
+    return ""
+
+
+def hidden_work(plan: str, state: PlanState) -> str:
+    """Unchecked work renamed to `### Step N:` would be invisible to every phase scan."""
+    heading = non_phase_work(visible_lines(state.lines))
+    if not heading:
+        return ""
+    return f"FORMAT CONTRACT VIOLATION in {plan}: heading '### {heading}' contains unchecked '- [ ]' work items but is NOT a recognized phase heading. The ONLY heading form recognized as work is '### Phase N: Title' (level-3, the literal word 'Phase', a number, a colon). Rename it to a valid phase and add one recognized status. Do NOT stop until every block of unchecked work lives under a '### Phase N:' heading."
+
+
+def non_phase_work(visible: list[str]) -> str:
     """The first non-phase `### ` heading whose body holds unchecked work."""
     heading = ""
-    is_phase = False
-    unchecked = 0
-    for line in uncommented_lines(lines) + ["## "]:
-        if line.startswith("### ") or line.startswith("## "):
-            if heading and unchecked and not is_phase:
-                return truncate(heading, 200)
-            heading = re.sub(r"^### *", "", line) if line.startswith("### ") else ""
-            is_phase = bool(re.match(r"^### Phase\s+\d", line))
-            unchecked = 0
-            continue
-        if heading and line.startswith("- [ ]"):
-            unchecked += 1
+    for line in visible:
+        if line.startswith("## ") or re.match(r"### Phase\s+\d", line):
+            heading = ""
+        elif line.startswith("### "):
+            heading = line.removeprefix("### ").strip()
+        elif heading and line.startswith("- [ ]"):
+            return truncate(heading, 200)
     return ""
 
 
@@ -431,7 +292,7 @@ def settled_plan_warning(plan_dir: str, root: str, discuss: str = "", release: s
     plan = plan_file(plan_dir)
     if not plan_dir or not os.path.isfile(plan):
         return ""
-    counts = count_phases(read_lines(plan))
+    counts = PhaseCounts(read_plan(plan))
     if counts.total == 0 or counts.settled != counts.total:
         return ""
     edit = helper_command("plan_edit.py")
@@ -460,27 +321,14 @@ class RemainingItems(NamedTuple):
     first: str
 
 
-def remaining_in_phase(lines: list[str], pointer: str) -> RemainingItems | None:
-    """Unchecked items of the phase a `Phase N` pointer names: count and first text."""
-    match = re.search(r"Phase [0-9]+", pointer)
-    if not match:
+def remaining_in_phase(state: PlanState | None) -> RemainingItems | None:
+    """Unchecked items of Current Phase: count and first text."""
+    phase = state.phase(state.current_phase) if state and state.current_phase is not None else None
+    if phase is None:
         return None
-    phase = match.group(0)
-    heading = re.compile(rf"^### {phase}([: ]|$)")
-    count = 0
-    first = ""
-    in_phase = False
-    for line in uncommented_lines(lines):
-        if line.startswith("### "):
-            if in_phase:
-                break
-            in_phase = bool(heading.match(line))
-            continue
-        if in_phase and line.startswith("- [ ]"):
-            count += 1
-            if not first:
-                first = re.sub(r"^- \[ \] *", "", line)
-    return RemainingItems(phase, count, truncate(first, 200))
+    unchecked = unchecked_items(phase)
+    first = truncate(unchecked[0], 200) if unchecked else ""
+    return RemainingItems(f"Phase {phase.num}", len(unchecked), first)
 
 
 def item_context(plan: str) -> dict:
@@ -504,11 +352,11 @@ def cli() -> int:
         return 2
     operation, argument = sys.argv[1:]
     if operation == "count-phases":
-        print(count_phases(read_lines(argument)))
+        print(PhaseCounts(read_plan(argument)))
     elif operation == "current-phase":
-        print(current_phase_pointer(read_lines(argument)), end="")
+        print(current_phase_pointer(read_plan(argument)), end="")
     elif operation == "format-issues":
-        print("\n".join(format_issues(argument)), end="")
+        print("\n".join(format_issues(read_plan(argument))), end="")
     elif operation == "handoff-warning":
         print(handoff_warning(argument), end="")
     elif operation == "budget-warning":

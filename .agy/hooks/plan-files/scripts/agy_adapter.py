@@ -18,7 +18,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import traceback
 
 ADAPTER_DIR = Path(__file__).resolve().parent
 REPO_ROOT = ADAPTER_DIR.parents[3]
@@ -42,7 +41,7 @@ sys.path.insert(0, str(SCRIPTS))
 from feedback_transport import feedback_path, private_directory, valid_file  # noqa: E402
 from hook_lifecycle import lifecycle  # noqa: E402
 from hook_prompt import user_prompt_submit  # noqa: E402
-from hook_runtime import preserved_process_state  # noqa: E402
+from hook_runtime import log_failure, preserved_process_state  # noqa: E402
 from session_state import SessionError, project_root, remembered_project_roots  # noqa: E402
 
 
@@ -167,8 +166,8 @@ def run_core(event: str, request: dict) -> dict:
             else:
                 lifecycle_event, arguments = CORES[event]
                 output = lifecycle(lifecycle_event, PROVIDER, arguments, raw)
-        except Exception:  # The core used to run as a child process: its crash only meant an empty response.
-            traceback.print_exc()
+        except Exception as error:  # noqa: BLE001 - see "Failure policy" in references/routing-and-hooks.md
+            log_failure(event, PROVIDER, error)
             output = ""
     try:
         response = json.loads(output or "{}")

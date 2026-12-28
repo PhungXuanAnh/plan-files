@@ -4,11 +4,6 @@
 #
 # Usage: resolve-project-root.sh [START_DIR]   (default START_DIR: $PWD)
 #        Always prints exactly one absolute path and exits 0.
-#        resolve-project-root.sh --accepts-state ROOT
-#        Exits 0 when ROOT may hold hook logs and session state: it has a
-#        `.plan-files` pointer, a `tmp/plan-files` directory, or a `.git`
-#        entry. A root reached only through tier 4 below has none of these,
-#        and hooks must not litter it with a `tmp/` tree.
 #
 # Resolution order:
 #   1. Walk upward from START_DIR collecting every ancestor that has a
@@ -47,12 +42,6 @@ set -u
 has_pointer() {
     [ -e "$1/.plan-files" ]
 }
-
-if [ "${1:-}" = "--accepts-state" ]; then
-    root=${2:-$PWD}
-    has_pointer "$root" || [ -d "$root/tmp/plan-files" ] || [ -e "$root/.git" ]
-    exit
-fi
 
 # physical DIR — DIR with symlinks resolved, or DIR itself when it is not a directory.
 physical() {

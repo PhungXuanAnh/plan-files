@@ -18,8 +18,8 @@ from typing import NamedTuple
 
 SCRIPTS = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS.parent
-LOG_MAX_LINES = 3000
-LOG_KEEP_LINES = 2500
+LOG_MAX_BYTES = 2 * 1024 * 1024
+LOG_KEEP_BYTES = 1024 * 1024
 
 
 class CliResult(NamedTuple):
@@ -215,18 +215,8 @@ def log_dir() -> Path | None:
     return directory
 
 
-def last_lines(content: bytes, count: int) -> bytes:
-    """`tail -n COUNT`: only a newline ends a line, and an unterminated last line counts."""
-    lines = content.split(b"\n")
-    terminated = lines[-1] == b""
-    if terminated:
-        lines.pop()
-    tail = b"\n".join(lines[-count:])
-    return tail + b"\n" if terminated else tail
-
-
 class LockedLog:
-    """Append-only hook log shared by parallel hook processes, rotated once per run."""
+    """Append-only hook log shared by parallel hook processes; a run that finds it too long keeps its newest lines."""
 
     def __init__(self, name: str):
         directory = log_dir()
@@ -236,14 +226,18 @@ class LockedLog:
             return
         # A log that cannot be rotated or written never changes a hook decision.
         try:
-            with self._locked():
-                content = self.path.read_bytes()
-                if content.count(b"\n") > LOG_MAX_LINES:
-                    temporary = self.path.with_name(self.path.name + ".tmp")
-                    temporary.write_bytes(last_lines(content, LOG_KEEP_LINES))
-                    os.replace(temporary, self.path)
+            if self.path.stat().st_size > LOG_MAX_BYTES:
+                self.rotate()
         except OSError:
             pass
+
+    def rotate(self) -> None:
+        with self._locked():
+            newest = self.path.read_bytes()[-LOG_KEEP_BYTES:]
+            whole_lines = newest.partition(b"\n")[2]
+            temporary = self.path.with_name(self.path.name + ".tmp")
+            temporary.write_bytes(whole_lines)
+            os.replace(temporary, self.path)
 
     @contextmanager
     def _locked(self):
@@ -262,6 +256,15 @@ class LockedLog:
 
     def __call__(self, message: str) -> None:
         self.raw(f"[{self.timestamp}] {message}\n")
+
+
+def log_failure(event: str, provider: str, error: Exception) -> None:
+    """Record a hook's own failure by type and place; its message could quote private input."""
+    frame = traceback.extract_tb(error.__traceback__)[-1]
+    with preserved_process_state():
+        enter_project_root()
+        LockedLog("hook-failures.log")(f"event={event} provider={provider} error={type(error).__name__} "
+                                       f"at={os.path.basename(frame.filename)}:{frame.lineno}")
 
 
 def json_text(value: object) -> str:

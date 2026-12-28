@@ -98,13 +98,53 @@ P1.1
                 with self.assertRaises(SessionError):
                     self.store.bind(provider, "a", "task-a")
                 self.store.transition(provider, "b", "handoff", "task-a")
-                self.assertIn("deferred", self.store.bind(provider, "a", "task-a"))
+                bound = self.store.bind(provider, "a", "task-a")
+                self.assertIn("deferred", bound)
+                self.assertIn("SETTLED PLAN REOPEN REQUIRED", bound)
                 current = self.row(provider, "a")
                 self.store.yield_turn(provider, "a", old_generation, ending=True)
                 self.assertEqual(self.row(provider, "a"), current)
                 self.store.yield_turn(provider, "a", current["generation"], ending=True)
                 self.assertEqual(self.store.owners("task-a"), [])
                 self.plan.write_text(initial)
+
+    def test_stop_without_progress_ends_the_turn_after_five_repeats(self):
+        broken = self.plan.read_text().replace("- **Status:**", "  - **Status:**")
+        for provider, plan in (("claude", self.plan.read_text()), ("copilot", broken)):
+            with self.subTest(provider=provider):
+                self.plan.write_text(plan)
+                self.store.pending(provider, "a", "task-a")
+                self.store.bind(provider, "a", "task-a")
+                blocked = [self.hook(provider, "a", "agent-stop.sh") for _ in range(5)]
+                self.assertEqual({stop.get("decision") for stop in blocked}, {"block"})
+                self.assertEqual([("LAST ATTEMPT" in stop["reason"]) for stop in blocked], [False] * 4 + [True])
+                self.assertEqual(self.hook(provider, "a", "agent-stop.sh"), {})
+                self.assertEqual(self.plan.read_text(), plan)
+                self.assertEqual(self.row(provider, "a")["status"], "idle")
+                self.assertEqual(self.store.pending(provider, "a"), "task-a")
+
+    def test_hook_failures_stop_only_sessions_that_hold_a_plan(self):
+        write = {"tool_name": "Bash", "tool_use_id": "w", "tool_input": {"command": "python3 build.py"}}
+        self.store.bind("claude", "writer", "task-a")
+        self.store.pending("claude", "reader")
+        self.store.sessions.joinpath(".routing.lock").unlink()
+        self.store.sessions.joinpath(".routing.lock").mkdir()  # No hook can take the lock any more.
+        self.assertEqual(self.hook("claude", "reader", "pre-tool-use.sh", **write), {})
+        blocked = self.hook("claude", "writer", "pre-tool-use.sh", **write)
+        self.assertEqual(blocked["decision"], "block")
+        read = {**write, "tool_input": {"command": "git status"}}
+        self.assertEqual(self.hook("claude", "writer", "pre-tool-use.sh", **read), {})
+
+        import hook_lifecycle
+        from hook_runtime import log_dir
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        with patch.object(hook_lifecycle, "run_policy", side_effect=KeyError("private input")):
+            self.assertEqual(hook_lifecycle.lifecycle("pre", "claude", [], "{}"), "{}\n")
+        log = (log_dir() / "hook-failures.log").read_text()
+        self.assertIn("event=pre provider=claude error=IsADirectoryError at=session_state.py", log)
+        self.assertIn("error=KeyError", log)
+        self.assertNotIn("private input", log)
 
     def test_concurrent_discussion_freshness_and_inflight_writes(self):
         for provider in ("codex", "claude", "copilot", "grok"):

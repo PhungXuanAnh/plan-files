@@ -459,7 +459,10 @@ def begin_tool(store, provider: str, session: str, payload: dict, *, preview: bo
     from session_state import SessionError, atomic_text
     module = classifier()
     poll = str(payload.get("tool_name") or payload.get("toolName") or "").rsplit(".", 1)[-1].lower() in {"write_stdin", "read_bash", "taskoutput"}
-    if (module.is_read_only_call(payload) and not poll) or is_helper(payload):
+    args = module.payload_tool_input(payload)
+    # Even a read is tracked while it runs in the background, so Stop knows that its notification will come.
+    in_background = isinstance(args, dict) and any(args.get(flag) is True for flag in module.BACKGROUND_FLAGS)
+    if (module.is_read_only_call(payload) and not poll and not in_background) or is_helper(payload):
         return
     file = store.route(provider, session)
     with store.lock(preview=preview):
@@ -467,13 +470,13 @@ def begin_tool(store, provider: str, session: str, payload: dict, *, preview: bo
         task = row.get("task") or row.get("associated")
         if not task or row.get("status") not in {"owned", "discussing", "creating"}:
             return
-        args = module.payload_tool_input(payload)
         command = module.shell_command_text(args)
         # Shell detachment has no completion event. Use the host's tracked async
         # tool instead; its returned handle remains outstanding until collected.
-        if command and any(segment.terminator == "&" or {"nohup", "setsid"}.intersection(segment.argv)
-                           for segment in (module.shell_segments(command) or [])):
-            raise SessionError("untracked shell detachment cannot safely yield execution; use a native asynchronous tool and collect its result")
+        if command and module.leaves_detached_job(command):
+            raise SessionError("untracked shell detachment cannot safely yield execution; join parallel jobs with a "
+                               "bare `wait` that always runs (`a & b & wait`), or use a native asynchronous tool "
+                               "and collect its result")
         # A Codex subagent runs its own turns under the parent's session and lease.
         turn = turn_id(payload)
         if turn and row.get("turn") and turn != row["turn"] and not payload.get("agent_id"):

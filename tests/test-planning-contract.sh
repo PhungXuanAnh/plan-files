@@ -642,6 +642,10 @@ sed 's/in_progress/blocked/' "$PLAN_DIR/tasks.md" > "$PLAN_DIR/blocked-without-r
 count_phases "$PLAN_DIR/blocked-without-reason.md"
 assert_eq "$(check_task_plan_format "$PLAN_DIR/blocked-without-reason.md")" "BLOCKED_NO_REASON" "blocked phase requires reason"
 
+sed 's/^- \*\*Status:\*\* pending/  &/' "$PLAN_DIR/tasks.md" > "$PLAN_DIR/indented-status.md"
+assert_eq "$(check_task_plan_format "$PLAN_DIR/indented-status.md")" "PHASE_STATUS_INVALID" "hooks reject an indented status"
+assert_eq "$(python3 "$REPO_ROOT/skills/plan-files/scripts/plan_state.py" validate "$PLAN_DIR/indented-status.md")" "PHASE_STATUS_INVALID" "helpers reject what the hooks reject"
+
 head -c 33000 /dev/zero | tr '\0' x > "$PLAN_DIR/findings.md"
 assert_contains "$(planning_file_budget_warning "$PLAN_DIR")" "findings.md=" "byte budget"
 

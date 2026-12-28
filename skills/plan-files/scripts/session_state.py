@@ -29,6 +29,7 @@ from machine_state import sessions_dir
 from plan_paths import PLAN_FILENAMES, conflicting_plan_files, resolve_plan_file
 
 SCRIPTS = Path(__file__).resolve().parent
+RECORD_LIFETIME_DAYS = 90
 STATUSES = {"pending", "owned", "creating", "waiting", "discussing", "idle", "inactive", "disabled"}
 TASK_RE = re.compile(r"[A-Za-z0-9._-]+\Z")
 PROVIDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -48,6 +49,10 @@ class SessionError(ValueError):
 
 class UnfinishedTools(SessionError):
     """Outstanding tool receipts prevent relinquishing execution."""
+
+
+def damaged_record(file: Path, fault: str) -> SessionError:
+    return SessionError(f"{fault} in {file}; diagnose that record before writing, and ask the user before moving it away")
 
 
 def turn_end_hint(provider: str) -> str:
@@ -225,23 +230,25 @@ class SessionStore:
             text = file.read_text()
         except FileNotFoundError:
             return {}
+        except UnicodeDecodeError as error:
+            raise damaged_record(file, "invalid session state") from error
         row = {}
         for line in text.splitlines():
             key, separator, value = line.partition("=")
             if not separator or key in row:
-                raise SessionError("invalid session state; diagnose the session before writing")
+                raise damaged_record(file, "invalid session state")
             row[key] = value
         if row.get("status") not in STATUSES or row.get("schema", "1") not in {"1", "2", "3"}:
-            raise SessionError("invalid or unsupported session state")
+            raise damaged_record(file, "invalid or unsupported session state")
         if row.get("generation") and not re.fullmatch(r"[0-9a-f]{32}", row["generation"]):
-            raise SessionError("invalid session generation")
+            raise damaged_record(file, "invalid session generation")
         for key in ("task", "candidate", "last_task", "associated"):
             if row.get(key) and not valid_task(row[key]):
-                raise SessionError("invalid task in session state")
+                raise damaged_record(file, "invalid task in session state")
         if row["status"] in {"owned", "creating"} and not row.get("task"):
-            raise SessionError("session state is missing its owned task")
+            raise damaged_record(file, "session state is missing its owned task")
         if row["status"] in {"discussing", "idle"} and not (row.get("task") or row.get("associated")):
-            raise SessionError("session state is missing its associated task")
+            raise damaged_record(file, "session state is missing its associated task")
         return row
 
     @contextmanager
@@ -252,7 +259,8 @@ class SessionStore:
             return
         if not preview:
             if not self.accepts_state():
-                raise SessionError("root has no planning workspace marker")
+                raise SessionError(f"{self.root} has no planning workspace marker; if it is the workspace root, create "
+                                   "an empty .plan-files file there")
             self.sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_RDONLY if preview else os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(fd, "r" if preview else "r+") as handle:
@@ -296,8 +304,18 @@ class SessionStore:
             marker.touch()
 
     def owners(self, task: str) -> list[Path]:
-        return [file for file in self.sessions.glob("*/*.state")
-                if self.read(file).get("task") == task]
+        owners = []
+        for file in self.sessions.glob("*/*.state"):
+            try:
+                row = self.read(file)
+            except SessionError:
+                # A damaged record concerns only the task it may still reserve.
+                if f"task={task}" in file.read_text(errors="replace").splitlines():
+                    raise
+                continue
+            if row.get("task") == task:
+                owners.append(file)
+        return owners
 
     def tools(self, file: Path) -> dict:
         path = file.with_suffix(".tools")
@@ -409,12 +427,30 @@ class SessionStore:
                 row["notice"] = ",".join(sorted(calls))
                 atomic_text(file, "".join(f"{key}={value}\n" for key, value in row.items()))
                 return ""
+            if not row:
+                self.remove_expired_records()
             candidate = row.get("task") or row.get("candidate") or row.get("associated", "")
             if not candidate and preferred:
                 self.task_path(preferred)
                 candidate = preferred
             self.suspend(file, row, candidate, turn)
             return candidate
+
+    def remove_expired_records(self) -> None:
+        """Caller holds the routing lock; a record that holds a task or an unfinished tool never expires."""
+        oldest = time.time() - RECORD_LIFETIME_DAYS * 86400
+        for file in self.sessions.glob("*/*.state"):
+            if file.stat().st_mtime > oldest:
+                continue
+            try:
+                in_use = self.read(file).get("task") or self.busy(file)
+            except SessionError:
+                continue
+            record_files = list(file.parent.glob(file.stem + ".*"))
+            if in_use or any(path.stat().st_mtime > oldest for path in record_files):
+                continue
+            for path in record_files:
+                path.unlink()
 
     def suspend(self, file: Path, row: dict, candidate: str, turn: str = "") -> None:
         """Caller holds the routing lock; a new prompt routes before it acts."""
@@ -494,7 +530,10 @@ class SessionStore:
             view = self.current_view(task)
             self.write(file, "owned", task=task, associated=task, seen=self.snapshot(task),
                        runtime=runtime_identity(), turn=row.get("turn", ""))
-        return f"planning task bound for this prompt: {task}\nCurrent plan (read before acting):\n{view}"
+        from hook_plan_checks import settled_plan_warning
+        reopen = settled_plan_warning(str(self.task_path(task)), str(self.root))
+        next_step = f"\n{reopen}" if reopen else ""
+        return f"planning task bound for this prompt: {task}\nCurrent plan (read before acting):\n{view}{next_step}"
 
     def reclaim(self, provider: str, session: str, task: str, reason: str) -> str:
         """User-authorized recovery of a task whose other owners are no longer running."""
@@ -735,13 +774,10 @@ def candidate_context(store: SessionStore, task: str, adapter: str, compact: boo
         found = re.search(r"^## " + re.escape(name) + r"\s*\n(.*?)(?=^## |\Z)", content, re.M | re.S)
         return found.group(1).strip()[:700] if found else ""
     goal, task_identity = section("Goal"), section("Task Identity")
-    # Match the stable shell cores' printf %q commands exactly, including roots
-    # with spaces/quotes. Arguments travel as argv, never interpolated code.
-    quoted = subprocess.run(["bash", "-c", 'printf "%q\\0" "$@"', "quote",
-                             str(store.root), adapter, str(SCRIPTS.parent / "SKILL.md"),
-                             str(SCRIPTS / "plan_state.py"), str(plan)],
-                            text=True, capture_output=True, check=True).stdout.split("\0")
-    root_arg, adapter_arg, skill, state_path, target = quoted[:5]
+    from hook_runtime import shell_quote
+    root_arg, adapter_arg = shell_quote(str(store.root)), shell_quote(adapter)
+    skill, target = shell_quote(str(SCRIPTS.parent / "SKILL.md")), shell_quote(str(plan))
+    state_path = shell_quote(str(SCRIPTS / "plan_state.py"))
     command = f"PWF_PROJECT_ROOT={root_arg} {bind_command(Path(adapter), adapter_arg)}"
     state = helper_command("plan_state.py", state_path)
     # Bind cannot succeed while another lease holds the task; say so up front
@@ -754,12 +790,15 @@ def candidate_context(store: SessionStore, task: str, adapter: str, compact: boo
                 f"For SAME, run `{command} clarify {task}` and ask the user whether those sessions are closed. Only with their authorization run "
                 f"`{command} reclaim {task} --reason \"user confirmed the other sessions are closed\"`, which makes the other leases inactive and binds this session.\n"
                 if holders else "")
+    settled = ("Every phase of this plan is settled: new work under it needs bind, then the reopen command that bind prints; "
+               "unrelated work needs release.\n" if store.settled(task) else "")
     if compact:
-        return (f"[plan-files] Candidate task '{task}'; text-only chat may yield without routing. Before tools, read {skill} and classify the request.\n{reserved}"
+        return (f"[plan-files] Candidate task '{task}'; text-only chat may yield without routing. Before tools, read {skill} and classify the request.\n{reserved}{settled}"
                 f"Run {command} <verb> {task}: SAME=bind, DIFFERENT=release, AMBIGUOUS=clarify, DISCUSSION ONLY=discuss. "
+                "Run it as its own call; only read-only commands may follow it. "
                 f"Naming this plan without saying clearly which work is AMBIGUOUS. Never release continuing work.\nGoal: {goal[:180]}")
-    return ("[plan-files] OWNERSHIP ACTION REQUIRED for this prompt (not an external blocker). Classify the latest request and run its command before other tools.\n"
-            f"{reserved}"
+    return ("[plan-files] OWNERSHIP ACTION REQUIRED for this prompt (not an external blocker). Classify the latest request and run its command, as its own call, before other tools.\n"
+            f"{reserved}{settled}"
             f"- SAME (this plan's own work: continue it, finish it, or its recorded next step; implementation counts even after research): `{command} bind {task}`.\n"
             f"- DIFFERENT (a separate goal; citing this plan as background is not continuing it): first `{command} release {task}`; it releases only your session.\n"
             f"- AMBIGUOUS (it names this plan but you cannot tell which work, e.g. something the plan does not record like \"what I said yesterday\", or it could be this plan or separate work): "
@@ -882,6 +921,9 @@ def main(argv=None) -> int:
             if row.get("status") == "owned":
                 generation = row.get("generation")
                 output = str(file.with_suffix(f".{generation}.hook-state" if generation else ".hook-state"))
+        elif op == "stop-state":
+            generation = store.read(file).get("generation")
+            output = str(file.with_suffix(f".{generation}.hook-state.stop" if generation else ".hook-state.stop"))
         elif op == "awaits-notification":
             return 0 if store.awaits_notification(provider, file) else 1
         elif op in {"event-record", "event-check"}:

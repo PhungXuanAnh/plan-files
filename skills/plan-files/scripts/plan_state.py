@@ -20,7 +20,8 @@ PHASE_RE = re.compile(r"^### Phase\s+(\d+):\s+(?!.*\[(?:complete|in_progress|pen
 CHECKBOX_RE = re.compile(r"^- \[([ xX])\](?: \[([PV]\d+\.\d+)\])?\s+(.+)$")
 ITEM_ID_RE = re.compile(r"^[PV](\d+)\.(\d+)$")
 EVIDENCE_RE = re.compile(r"^  - Evidence:\s*(.*)$")
-STATUS_RE = re.compile(r"^- \*\*Status:\*\*\s+(complete|in_progress|pending|blocked|deferred)(?:\s+\((.+)\))?\s*$")
+STATUS_RE = re.compile(r"^- \*\*Status:\*\*\s+(complete|in_progress|pending|blocked|deferred)(?:\s+\((.*)\))?\s*$")
+MISSING_REASON_ISSUES = {"blocked": "BLOCKED_NO_REASON", "deferred": "DEFERRED_NO_REASON"}
 SETTLED = {"complete", "blocked", "deferred"}
 PLACEHOLDER_EVIDENCE = {"", "pending", "none", "n/a", "todo", "tbd"}
 PLACEHOLDER_TEXT = {"", "-", "pending", "todo", "tbd", "n/a", "na", "unknown"}
@@ -440,14 +441,15 @@ def compact_budget_payload(plan: Path) -> dict[str, object]:
     }
 
 
-def _phase_status(lines: list[str], start: int, end: int) -> str:
+def _phase_status(lines: list[str], start: int, end: int) -> tuple[str, str]:
+    """The phase's status and an empty issue, or an empty status and the issue code that explains it."""
     matches = [match for line in lines[start + 1 : end] if (match := STATUS_RE.match(line))]
     if len(matches) != 1:
-        return ""
+        return "", "PHASE_STATUS_INVALID"
     status, reason = matches[0].groups()
-    if status in {"blocked", "deferred"} and not (reason or "").strip():
-        return ""
-    return status
+    if status in MISSING_REASON_ISSUES and not (reason or "").strip():
+        return "", MISSING_REASON_ISSUES[status]
+    return status, ""
 
 
 def _phase_items(lines: list[str], phase_num: int, start: int, end: int) -> list[Item]:
@@ -526,11 +528,15 @@ def parse_plan(path: Path) -> PlanState:
     for offset, (heading_index, match) in enumerate(phase_headings):
         end_index = phase_headings[offset + 1][0] if offset + 1 < len(phase_headings) else phases_end
         num = int(match.group(1))
+        status, status_issue = _phase_status(lines, heading_index, end_index)
+        # The status line under a malformed heading counts toward the phase above it.
+        if status_issue and "PHASE_HEADING_INVALID" not in issues:
+            issues.append(status_issue)
         phases.append(
             Phase(
                 num=num,
                 title=match.group(2),
-                status=_phase_status(lines, heading_index, end_index),
+                status=status,
                 heading_index=heading_index,
                 end_index=end_index,
                 items=_phase_items(lines, num, heading_index, end_index),
@@ -1092,16 +1098,21 @@ def item_payload(plan: Path, item_id: str, max_chars: int) -> dict[str, object]:
 # One line of self-sufficient prose per code that can appear in state.issues /
 # finalizability_issues() — so an assert-finalizable/checkpoint caller never
 # has to read this file to learn what a bare code means. Codes computed only
-# by the hook checks (SECTION_LAYOUT_INVALID, NO_PHASES,
-# PHASE_STATUS_INVALID, BLOCKED_NO_REASON, DEFERRED_NO_REASON,
-# PROFILE_MISSING, PROFILE_UNFILLED) never reach this Python path and are not
-# listed here; see hook_plan_checks.py's format_message for those.
+# by the hook checks (SECTION_LAYOUT_INVALID, CURRENT_PHASE_INVALID, NO_PHASES,
+# PROFILE_MISSING, PROFILE_UNFILLED, PLAN_UNREADABLE) never reach this Python
+# path and are not listed here; see hook_plan_checks.py's format_message.
 ISSUE_EXPLANATIONS: dict[str, str] = {
     "PLAN_FILENAME_CONFLICT": (
         "plan.md and tasks.md both exist in one task; preserve and reconcile "
         "both into a single authoritative plan before continuing"
     ),
     "PHASE_HEADING_INVALID": 'use "### Phase N: Title" and a separate "- **Status:**" body line',
+    "PHASE_STATUS_INVALID": (
+        "a phase does not have exactly one recognized status line; write it unindented as "
+        '"- **Status:** pending", in_progress, complete, blocked (reason) or deferred (reason), with nothing after it'
+    ),
+    "BLOCKED_NO_REASON": 'a blocked phase needs its external dependency: "- **Status:** blocked (reason)"',
+    "DEFERRED_NO_REASON": 'a deferred phase needs the user\'s reason: "- **Status:** deferred (reason)"',
     "ACTIVE_ITEM_SECTION_INVALID": (
         '"## Active Item" must appear exactly once, after "## Current Phase" and before '
         '"## Phases", with a body that is empty or exactly one existing "P<phase>.<n>" / '
@@ -1335,11 +1346,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         print(json.dumps({"ok": False, "error": str(error)}, separators=(",", ":")))
         return 2
     if args.command == "validate":
-        # Deliberately single-code, unlike assert-finalizable below:
-        # hook_plan_checks.item_contract_issue() passes this line straight to
-        # format_message(), which looks up one exact issue code. Printing more
-        # than one code here would break that lookup silently (no message), so
-        # keep validate() reporting only the first issue.
+        # One exact code per run, unlike assert-finalizable below, so callers can compare it.
         if state.issues:
             print(state.issues[0])
             return 2

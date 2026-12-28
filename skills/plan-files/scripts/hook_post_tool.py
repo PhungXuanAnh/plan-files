@@ -14,7 +14,6 @@ import re
 import time
 from typing import NamedTuple
 
-import hook_plan_checks as checks
 from hook_runtime import (LockedLog, classify, context_output, doc_path, enter_project_root, helper_command,
                           plan_file, plan_state, planning_disabled, privacy_key, shell_quote, state)
 
@@ -160,11 +159,14 @@ class PostToolPolicy:
                 and not classify("subagent-call", stdin=self.raw).ok):
             warning = state("candidate-context", candidate, self.bind_tool).output
             if warning:
+                import hook_plan_checks as checks
                 return context_output("PostToolUse", "[plan-files] STOP WILL BLOCK: ownership is unresolved for this prompt.\n"
                                       + checks.bounded_warning(warning))
         return "{}"
 
     def plan_context(self) -> str:
+        # Imported only for a session that owns a plan: the parser costs other sessions about 10 ms per call.
+        import hook_plan_checks as checks
         plan_dir, session = self.plan_dir, self.session
         plan = plan_file(plan_dir)
         tool_class, weight = "unknown", 1
@@ -186,13 +188,13 @@ class PostToolPolicy:
             return "{}\n"
         log(f"{plan}: present ({os.path.getsize(plan)} bytes)")
 
-        lines = checks.read_lines(plan)
-        counts = checks.count_phases(lines)
+        plan_view = checks.read_plan(plan)
+        counts = checks.PhaseCounts(plan_view)
         log(f"phases: total={counts.total} complete={counts.complete} in_progress={counts.in_progress} pending={counts.pending} blocked={counts.blocked} deferred={counts.deferred}")
 
         background = classify("planning-background-warning", stdin=self.raw).output
         # Evaluate before settlement/debounce, so unchanged violations never go silent.
-        integrity = checks.integrity_warning(plan)
+        integrity = checks.integrity_warning(plan, plan_view)
         compaction = checks.budget_warning(plan_dir)
         restore = checks.restore_warning(plan_dir)
         # Zero-weight calls (read-only exploration, plan maintenance) stay quiet on a finished plan.
@@ -210,7 +212,7 @@ class PostToolPolicy:
                 stop_risk = ACTIONABLE_STOP_RISK
         finalize = ""
         if counts.total > 0 and counts.settled >= counts.total and not integrity:
-            if any(re.match(r"^## Active Item\s*$", line) for line in lines):
+            if plan_view.contracted:
                 issue = plan_state("assert-finalizable", plan, "--project-root", os.getcwd()).output
                 if issue != "FINALIZABLE":
                     finalize = (f"[plan-files] FINALIZATION ACTION REQUIRED ({issue}). Verify the settled plan with: "
@@ -229,13 +231,13 @@ class PostToolPolicy:
             log(f"{label}: {len(text)} chars (within cap {limit})")
             return text
 
-        goal_raw = plan_section(lines, "Goal")
-        phase_raw = checks.current_phase_pointer(lines)
+        goal_raw = plan_section(plan_view.lines if plan_view else [], "Goal")
+        phase_raw = checks.current_phase_pointer(plan_view)
         log(f"extracted Goal: {len(goal_raw)} chars; Current Phase: {len(phase_raw)} chars")
         goal_body = cap(goal_raw, MAX_GOAL_CHARS, "Goal")
         phase_body = cap(phase_raw, MAX_PHASE_CHARS, "Current Phase")
 
-        remaining = checks.remaining_in_phase(lines, phase_raw)
+        remaining = checks.remaining_in_phase(plan_view)
         phase_num = remaining.phase if remaining else ""
         remaining_count = str(remaining.count) if remaining else ""
         remaining_line = ""

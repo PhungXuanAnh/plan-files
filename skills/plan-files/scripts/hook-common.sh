@@ -9,8 +9,6 @@
 #   planning_doc_path RELPATH         — absolute path of SKILL.md or a references/ file
 #   planning_helper_command NAME      — how a message spells a helper: global name or python3 PATH
 #   planning_bind_command PROVIDER TOOL — how a message spells the bind adapter: global name or bash PATH
-#   planning_plan_file DIR            — the authoritative plan file of a task directory
-#   planning_log_dir                  — print this machine's hook log dir for a state-accepting root
 #   current_phase_pointer PLAN_FILE   — print only a valid exact `Phase N` pointer
 #   count_phases PLAN_FILE            — set TOTAL COMPLETE IN_PROGRESS PENDING BLOCKED DEFERRED
 #   check_task_plan_format PLAN_FILE  — echo every format issue code, one per line
@@ -62,20 +60,6 @@ planning_bind_command() {
     planning_global_command "pwf-bind-$1" "$2" && return 0
     printf -v _quoted '%q' "$2"
     printf 'bash %s' "$_quoted"
-}
-
-planning_plan_file() {
-    planning_python "$_PWF_SCRIPTS/plan_paths.py" "${1:-.}"
-}
-
-# planning_log_dir — create and print this machine's hook log directory for the
-# root in $PWD, only when that root accepts plan state, so a stray fallback root
-# leaves nothing behind.
-planning_log_dir() {
-    local _dir
-    bash "$_PWF_SCRIPTS/resolve-project-root.sh" --accepts-state "$PWD" || return 1
-    _dir=$(planning_python "$_PWF_SCRIPTS/machine_state.py" hook-logs "$PWD") || return 1
-    mkdir -p "$_dir" 2>/dev/null && printf '%s' "$_dir"
 }
 
 current_phase_pointer() {

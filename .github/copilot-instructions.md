@@ -6,7 +6,8 @@ This repository contains one host-neutral planning skill plus provider-specific 
 
 - `skills/plan-files/SKILL.md` is the compact entrypoint. It contains only routing, trust, hot-state, work-loop, checkpoint, and maintenance invariants.
 - `skills/plan-files/references/` contains conditional detail:
-  - `routing-and-hooks.md` — root resolution, ownership, sessions, and provider behavior.
+  - `routing-and-hooks.md` — root resolution, ownership, sessions, provider behavior, Stop limit, and failure policy.
+  - `recovery.md` — tool receipts, rejected calls, native exits, reserved tasks, and damaged records.
   - `format-contract.md` — the only supported Markdown section/phase/item grammar and repair rules.
   - `plan-operations.md` — bounded reads, fingerprinted edits, archival, schemas, and recovery.
   - `work-loop-and-maintenance.md` — continuation, waits, errors, compaction, and handoff.
@@ -18,9 +19,9 @@ This repository contains one host-neutral planning skill plus provider-specific 
   - `plan_checkpoint.py` — execution transitions (`start`, `progress`, `complete`, finalizability).
   - `plan_edit.py` — fingerprinted structural/section edits and transactional lifecycle operations.
   - `session_state.py` (stable `session-state.sh` launcher) and `resolve-project-root.sh` — resumable associations, exclusive execution, shared helper locking, and workspace resolution. `session_runtime.py` tracks runtime identity/in-flight tools; `hook_lifecycle.py` coordinates guarded lifecycle events. `tool_results.py` normalizes bounded host-recorded terminal errors; raw tool output is not lifecycle evidence. `tool_recovery.py` provides explicit, exact-command acknowledgement of a received pre-execution denial when a host omits its terminal event; it never grants ownership or clears unrelated receipts.
-  - `hook_pre_tool.py` (entry `pre-tool-gate.sh`) and `maintenance-tool-allowed.py` — restore/maintenance enforcement and semantic tool classification.
-  - `hook_post_tool.py` and `hook_stop.py` (entries `hook-post-tool-use.sh`, `hook-agent-stop.sh`) — canonical PostTool and Stop policy; `hook_plan_checks.py` holds the plan checks and warnings every event shares.
-  - `hook_prompt.py` (entries `hook-user-prompt-submit.sh`, `prompt-candidate.sh`) and `hook-bind-session.sh` — shared prompt and session-binding behavior for providers with compatible envelopes.
+  - `hook_pre_tool.py` (entry `pre-tool-gate.sh`) and `maintenance-tool-allowed.py` — restore/maintenance enforcement and semantic tool classification. `shell_commands.py` holds what each known shell program reads or changes; add a program there, not in a gate.
+  - `hook_post_tool.py` and `hook_stop.py` (entries `hook-post-tool-use.sh`, `hook-agent-stop.sh`) — canonical PostTool and Stop policy; `hook_plan_checks.py` holds the plan checks and warnings every event shares, on top of `plan_state.py`, the only plan parser.
+  - `hook_prompt.py` (entry `hook-user-prompt-submit.sh`) and `hook-bind-session.sh` — shared prompt and session-binding behavior for providers with compatible envelopes.
   - `hook_runtime.py` — runs `session_state.py`, `maintenance-tool-allowed.py` and `plan_state.py` command lines in the hook process, plus hook logs and command spelling. Every hook event is one Python process: never start another Python process from a hook policy.
   - `python-launcher.sh` — starts every hook and helper with the first `python3` on PATH that is not a version-manager shim, with `-S` (`PWF_PYTHON` overrides). `hook-common.sh` is a thin shell API for Bash callers and delegates to the Python core.
   - `observe.py` and `behavioral_eval.py` — telemetry reporting and isolated regression evaluation.
@@ -94,7 +95,8 @@ Codex, Claude Code, GitHub Copilot, Grok Build, and Antigravity CLI must preserv
 
 - PreTool: resolve session ownership, block invalid restore/item state and over-budget unrelated mutation, but allow read-only diagnosis and owned-plan maintenance.
 - PostTool: inject bounded context, targeted restore/compaction guidance, and risk-aware checkpoint reminders. Read-only exploration and plan maintenance have zero semantic risk; likely evidence and operational mutations raise risk. Count unknown activity separately: it cannot trigger the early risk threshold, but prolonged unknown-only activity gets a conditional checkpoint review. Keep execution gating conservative and migrate older mixed-risk caches under the shared lock.
-- Stop: continue actionable/invalid work until every phase is settled and finalization succeeds.
+- Stop: continue actionable/invalid work until every phase is settled and finalization succeeds; five repeats without a plan change end the turn with the plan unfinished and resumable.
+- Failures: a crash in a policy gives no decision and one line in `hook-failures.log`; only a session that holds a plan is blocked when ownership cannot be checked.
 - Telemetry: log provider plus hashed task/session scope, injection sizes, semantic class/risk, and Stop continuations; never log raw session ids or raw hook input previews.
 
 Keep the Codex, Claude Code, and Copilot `common.sh` compatibility bridges byte-identical. Grok's `common.sh` may contain only Grok envelope/session normalization, and `agy_adapter.py` only agy envelope/session normalization and context delivery. Provider event scripts must remain thin launch shims into the canonical cores; provider-only code may translate event arguments, session identity, or output envelopes, but must not redefine planning policy. Keep semantic-delta policy single-sourced in `hook_post_tool.py` and Stop policy single-sourced in `hook_stop.py`.
@@ -116,7 +118,7 @@ Port shared hook code to Python when shell complexity creates a meaningful maint
 - Remove superseded Bash policy once parity passes; never leave Bash and Python as two authoritative implementations of the same behavior.
 - Preserve stable hook paths or update installers/configuration atomically when a path must change.
 
-For an object-oriented Python implementation, retain one `AbstractHook`/`HookCore` with `handle(HookRequest) -> HookResult` and separate `CodexAdapter`, `ClaudeAdapter`, `CopilotAdapter`, `GrokAdapter`, and `AgyAdapter` classes with `from_provider_input(...)` and `to_provider_output(...)`. Provider classes must not override planning behavior.
+The core entry is `hook_lifecycle.lifecycle(event, provider, arguments, raw)` (prompts: `hook_prompt.py`); adapters are launch shims, or a module such as `agy_adapter.py` with `from_provider_input` and `to_provider_output` when the envelope needs converting.
 
 ## Repository installation
 
@@ -136,7 +138,7 @@ For an object-oriented Python implementation, retain one `AbstractHook`/`HookCor
 - Update the compact entrypoint, focused reference, template, examples/README, and provider comments/tests together when behavior changes; do not duplicate all conditional detail back into `SKILL.md`.
 - Output-schema changes should be additive when possible and documented in `references/plan-operations.md` or `references/observing-runs.md`.
 - Preserve unrelated dirty worktree state. Never push code or submit review comments unless the user explicitly asks.
-- Keep tests concise and consolidate related cases.
+- Keep tests concise and consolidate related cases. `make test` runs `TEST_JOBS` (default 4) test files at a time.
 
 Before handing off a behavioral change, run the applicable checks, including:
 

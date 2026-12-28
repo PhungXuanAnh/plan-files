@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 from global_commands import BIND_COMMANDS, HELPER_COMMANDS, installed
 from plan_paths import PLAN_FILENAMES, resolve_plan_file
+from shell_commands import CHANGE, READ, command_effect, shell_text
 
 from session_state import (RECORD_FILES as PLAN_RECORD_FILES, EDIT_RECORD_OPS,
                            EDIT_FILE_OPS, EDIT_ADVANCE_OPS, edit_operation_class)
@@ -31,6 +32,11 @@ QUESTION_TOOLS = {"askuserquestion", "ask_user_question", "ask_question", "reque
 # Host checklists shown to the user (Claude, Codex, agy, Copilot); they write no file or system state.
 CHECKLIST_TOOLS = {"todowrite", "taskcreate", "taskupdate", "update_plan", "update_steps", "manage_todo_list"}
 CONVERSATION_TOOLS = QUESTION_TOOLS | CHECKLIST_TOOLS
+# Host tools that only load text into the conversation, under names that hold no read verb.
+CONTEXT_TOOLS = {"lsp", "skill"}
+BACKGROUND_FLAGS = ("background", "is_background", "run_in_background")
+# Tools that start a subagent; the subagent's own calls are judged one by one.
+DELEGATION_TOOLS = {"agent", "spawn_agent", "task"}
 
 
 READ_TOOL_PREFIXES = (
@@ -44,60 +50,11 @@ READ_TOOL_PREFIXES = (
     "grep",
     "cat",
 )
-READ_COMMANDS = {
-    "awk",
-    "basename",
-    "cat",
-    "cd",
-    "column",
-    "cut",
-    "date",
-    "diff",
-    "dirname",
-    "du",
-    "echo",
-    "file",
-    "grep",
-    "head",
-    "jq",
-    "ls",
-    "md5sum",
-    "nl",
-    "printf",
-    "pwd",
-    "readlink",
-    "realpath",
-    "rg",
-    "sha256sum",
-    "sort",
-    "stat",
-    "tail",
-    "tr",
-    "true",
-    "uniq",
-    "wc",
-    "which",
-}
-# Read-only only when their mutating flags are absent.
-GUARDED_READ_COMMANDS = {
-    "find": ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprintf"),
-    "sed": ("-i", "--in-place"),
-}
 # Redirections that cannot write observable state.
 DISCARD_REDIRECTS = ("2>/dev/null", "2>&1", "&>/dev/null", ">/dev/null", "2> /dev/null", "> /dev/null")
 # Control operators that separate one command from the next, recognized only
 # outside quotes.
 SEGMENT_OPERATOR_CHARS = "&|;\n"
-READ_GIT_SUBCOMMANDS = {
-    "diff",
-    "grep",
-    "log",
-    "ls-files",
-    "ls-tree",
-    "rev-parse",
-    "show",
-    "status",
-}
 # Read intent anywhere in the name, not only at its start: `jira_search` and
 # `get_pull_request` are reads that the prefix list alone classified as unknown
 # writes, so every gated state refused them.
@@ -109,6 +66,7 @@ READ_TOOL_TOKENS = {
     "fetch",
     "find",
     "get",
+    "glob",
     "grep",
     "inspect",
     "list",
@@ -214,9 +172,21 @@ def names_read_tool(simple_name: str) -> bool:
     tokens = name_tokens(simple_name)
     if tokens & READ_VETO_TOKENS:
         return False
-    if any(simple_name.startswith(prefix) for prefix in READ_TOOL_PREFIXES):
+    if simple_name.lower().startswith(READ_TOOL_PREFIXES):
         return True
     return bool(tokens & READ_TOOL_TOKENS)
+
+
+def simple_tool_name(payload: dict) -> str:
+    """The tool's own name, without its MCP server or function namespace, in the host's spelling."""
+    name = str(payload.get("tool_name") or payload.get("toolName") or "")
+    return name.rsplit("__", 1)[-1].rsplit(".", 1)[-1]
+
+
+def only_reads_or_converses(payload: dict) -> bool:
+    """The tool's name shows that it reads, loads context or talks to the user."""
+    name = simple_tool_name(payload)
+    return name.lower() in CONVERSATION_TOOLS | CONTEXT_TOOLS or names_read_tool(name)
 
 
 def strings(value: object):
@@ -462,7 +432,7 @@ def tool_class(payload: dict, plan_dir: Path) -> dict[str, object]:
     if plan_maintenance:
         category = "plan_maintenance"
         semantic_weight = 0
-    elif simple_name.rsplit(".", 1)[-1] in CONVERSATION_TOOLS or names_read_tool(simple_name) or (
+    elif only_reads_or_converses(payload) or (
         simple_name in SHELL_TOOL_NAMES and bash_is_read_only(tool_input)
     ):
         category = "read_only_exploration"
@@ -743,19 +713,49 @@ OPENING_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "
 CLOSING_KEYWORDS = {"done", "fi", "}"}
 
 
+# `< file` and `<<< text` only feed a command; `<(...)`, `<<` and `<>` do more.
+INPUT_REDIRECT_RE = re.compile(r"(?<!<)(?:<<<|<(?![<(>&]))")
+
+
 def _unquoted_redirects(segment: Segment) -> str:
-    """Segment text without quoted strings or output-discarding redirections."""
+    """Segment text without quoted strings, input files or output-discarding redirections."""
     probe = QUOTED_RE.sub(" ", segment.text)
     for token in DISCARD_REDIRECTS:
         probe = probe.replace(token, " ")
-    return probe
+    return INPUT_REDIRECT_RE.sub(" ", probe)
+
+
+# One lexed redirection; an empty target means the next word is the target.
+REDIRECT_WORD_RE = re.compile(r"(?:\d*|&)(?:>>?|<<<|<)(.*)", re.DOTALL)
+
+
+def _without_redirections(words: list[str]) -> list[str]:
+    kept = []
+    target_follows = False
+    for word in words:
+        if target_follows:
+            target_follows = False
+            continue
+        redirection = REDIRECT_WORD_RE.fullmatch(word)
+        if redirection is None:
+            kept.append(word)
+        else:
+            target_follows = not redirection.group(1)
+    return kept
 
 
 def _command_words(segment: Segment) -> list[str]:
-    """The words of the command a segment runs, past compound-command keywords."""
-    words = segment.argv
-    while words and words[0] in OPENING_KEYWORDS:
-        words = words[1:]
+    """The command a segment runs, without redirections, compound-command keywords or subshell parentheses."""
+    words = _without_redirections(segment.argv)
+    while words and (words[0] in OPENING_KEYWORDS or words[0].startswith("(")):
+        if words[0] in OPENING_KEYWORDS or words[0] == "(":
+            words = words[1:]
+        else:
+            words[0] = words[0][1:]
+    if words and words[-1].endswith(")") and words[-1].count(")") > words[-1].count("("):
+        words[-1] = words[-1][:-1]
+        if not words[-1]:
+            words = words[:-1]
     return words
 
 
@@ -778,39 +778,19 @@ def _segment_is_read_only(segment: Segment) -> bool:
     # `for f in <words>` only expands words; the loop body is judged separately.
     if words[0] == "for" and len(words) >= 3 and words[2] == "in":
         return True
+    if command_effect(words) == READ:
+        return True
     start = _command_start(words)
     if start is None:
         return all("=" in word for word in words)  # Assignments only, e.g. `L=/var/log/x`.
     executable = os.path.basename(words[start])
     operands = words[start + 1:]
-    if executable == "xargs":
-        while operands:
-            if operands[0] in {"-0", "--null", "-r", "--no-run-if-empty"}:
-                operands = operands[1:]
-            elif operands[0] in {"-n", "--max-args"} and len(operands) > 1 and operands[1].isdigit():
-                operands = operands[2:]
-            elif operands[0] == "--":
-                operands = operands[1:]
-                break
-            else:
-                break
-        return bool(operands) and operands[0] in {"cat", "head", "tail", "wc", "sha256sum", "md5sum", "stat"}
     # The documented telemetry reporter only reads local state. Match the
     # canonical file (including installation symlinks), not an arbitrary
     # project script with the same basename or inline Python mentioning it.
     if executable in {"python", "python3"} and operands and not operands[0].startswith("-"):
         if Path(operands[0]).resolve() == Path(__file__).resolve().with_name("observe.py"):
             return True
-    if executable in READ_COMMANDS:
-        return True
-    if executable in GUARDED_READ_COMMANDS:
-        forbidden = GUARDED_READ_COMMANDS[executable]
-        return not any(arg.startswith(flag) for arg in operands for flag in forbidden)
-    if executable == "git":
-        # Skip the global options that only choose the repository or the pager.
-        while operands and operands[0] in {"-C", "--no-pager"}:
-            operands = operands[2:] if operands[0] == "-C" else operands[1:]
-        return bool(operands) and operands[0] in READ_GIT_SUBCOMMANDS
     # A help or version probe on a planning helper writes nothing: these are the
     # argparse programs this repo owns, and they print usage and exit. It is not
     # generalized to any executable on purpose -- a shell script that ignores its
@@ -1382,7 +1362,7 @@ def plan_op_class(payload: dict, plan_dir: Path) -> str:
     simple = name.rsplit("__", 1)[-1]
     if simple in SHELL_TOOL_NAMES:
         return _shell_plan_op_class(shell_command_text(tool_input), plan_dir)
-    if simple.rsplit(".", 1)[-1] in CONVERSATION_TOOLS or names_read_tool(simple):
+    if only_reads_or_converses(payload):
         return "read"
     return _resolve_op_class({_plan_file_op_class(path, plan_dir)
                               for path in mutation_targets(tool_input)})
@@ -1396,12 +1376,60 @@ def non_mutating_shell(payload: dict) -> bool:
     no write token and ships production. A command is different -- it names the
     programs it runs -- and refusing every command whose writes cannot be
     located is what left a discussion turn unable to read an API to answer the
-    question it was asked.
+    question it was asked. The caller refuses a known `system_change` first.
     """
     name = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
     if name.rsplit("__", 1)[-1] not in SHELL_TOOL_NAMES:
         return False
     return not shell_has_mutation_intent(payload_tool_input(payload))
+
+
+def system_change(command: str) -> str:
+    """The first part of a shell command known to change files, a repository, a service or remote data.
+
+    Only what the text shows: a script or program outside shell_commands.py is not reported.
+    """
+    segments = shell_segments(command)
+    if segments is None:
+        # Unlexable text: judge each line and pipeline part by its bare words.
+        segments = [Segment(part.split(), "", part, []) for part in re.split(r"[;&|\n]+", command) if part.strip()]
+    for segment in segments:
+        words = _command_words(segment)
+        if command_effect(words) == CHANGE:
+            return _shown(segment.text)
+        for nested in [shell_text(words), *segment.substitutions]:
+            change = system_change(nested) if nested else ""
+            if change:
+                return change
+    return ""
+
+
+DETACHERS = DETACH_COMMANDS | {"disown"}
+
+
+def leaves_detached_job(command: str) -> bool:
+    """True when the command can end while a job it started still runs.
+
+    A bare top-level `wait` joins every earlier job of the same shell, unless `&&`, `||` or a pipe can skip it
+    or move it into another shell.
+    """
+    running = False
+    subshells = 0
+    previous = ""
+    for segment in shell_segments(command) or []:
+        if DETACHERS.intersection(segment.argv):
+            return True
+        always_runs = previous not in {"&&", "||", "|"} and segment.terminator not in {"&", "|"}
+        if segment.argv == ["wait"] and subshells == 0 and always_runs:
+            running = False
+        unquoted = _unquoted_redirects(segment)
+        subshells += unquoted.count("(") - unquoted.count(")")
+        if segment.terminator == "&":
+            if subshells > 0:
+                return True  # Only the subshell itself could wait for this job.
+            running = True
+        previous = segment.terminator
+    return running
 
 
 def directory_change(payload: dict) -> bool:
@@ -1430,7 +1458,7 @@ def planning_background_warning(payload: dict) -> str:
     if not command:
         return ""
     explicit = isinstance(args, dict) and any(
-        args.get(key) is True for key in ("background", "is_background", "run_in_background")
+        args.get(key) is True for key in BACKGROUND_FLAGS
     )
     for segment in planning_helper_segments(command):
         # Only an unquoted trailing ampersand is detachment; `&&` chains a
@@ -1452,7 +1480,7 @@ def is_read_only_call(payload: dict) -> bool:
     name = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
     simple = name.rsplit("__", 1)[-1]
     tool_input = payload_tool_input(payload)
-    if simple.rsplit(".", 1)[-1] in CONVERSATION_TOOLS or names_read_tool(simple):
+    if only_reads_or_converses(payload):
         return True
     return simple in SHELL_TOOL_NAMES and bash_is_read_only(tool_input)
 
@@ -1543,8 +1571,10 @@ def main() -> int:
         payload = load_payload()
         if payload is None:
             return 1
-        name = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
-        return 0 if name.rsplit("__", 1)[-1].rsplit(".", 1)[-1] in QUESTION_TOOLS else 1
+        return 0 if simple_tool_name(payload).lower() in QUESTION_TOOLS else 1
+    if len(sys.argv) == 2 and sys.argv[1] == "delegation-tool":
+        payload = load_payload()
+        return 0 if payload is not None and simple_tool_name(payload).lower() in DELEGATION_TOOLS else 1
     if len(sys.argv) == 3 and sys.argv[1] == "tool-class":
         payload = load_payload()
         if payload is None:
@@ -1571,6 +1601,11 @@ def main() -> int:
         if payload is None:
             return 1
         return 0 if non_mutating_shell(payload) else 1
+    if len(sys.argv) == 2 and sys.argv[1] == "system-change":
+        payload = load_payload()
+        if payload is not None and simple_tool_name(payload).lower() in SHELL_TOOL_NAMES:
+            print(system_change(shell_command_text(payload_tool_input(payload))), end="")
+        return 0
     if len(sys.argv) == 5 and sys.argv[1] == "routing-verb":
         payload = load_payload()
         if payload is None:
@@ -1599,7 +1634,7 @@ def main() -> int:
     simple_name = tool_name.rsplit("__", 1)[-1]
     tool_input = payload_tool_input(payload)
 
-    if simple_name.rsplit(".", 1)[-1] in CONVERSATION_TOOLS or names_read_tool(simple_name):
+    if only_reads_or_converses(payload):
         return 0
     if simple_name in SHELL_TOOL_NAMES:
         if bash_is_read_only(tool_input):

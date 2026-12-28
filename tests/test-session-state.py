@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -365,6 +366,42 @@ Phase 1
                                 tool_input={"command": "git status --short"})
             self.assertNotIn(allowed.get("decision"), {"block", "deny"})
             file.write_bytes(row)
+
+    def test_damaged_records_concern_only_the_task_they_may_reserve(self):
+        self.store.bind("codex", "a", "task-a")
+        damaged = self.store.route("claude", "damaged")
+        damaged.parent.mkdir(exist_ok=True)
+        damaged.write_text("status=owned\ntask=task-b\nnot a field\n")
+        self.assertTrue(self.store.resolve("codex", "a").endswith("task-a"))
+        with self.assertRaisesRegex(SessionError, damaged.name):
+            self.store.bind("grok", "c", "task-b")
+
+    def test_only_unused_records_expire(self):
+        self.store.pending("codex", "unused")
+        self.store.bind("claude", "owner", "task-a")
+        self.store.pending("grok", "recent")
+        old = time.time() - 100 * 86400
+        for provider in ("codex", "claude"):
+            for path in (self.store.sessions / provider).iterdir():
+                os.utime(path, (old, old))
+        self.store.pending("codex", "new")
+        self.assertFalse(self.store.route("codex", "unused").exists())
+        for provider, session in (("claude", "owner"), ("grok", "recent"), ("codex", "new")):
+            self.assertTrue(self.store.route(provider, session).exists())
+
+    def test_copilot_prompt_adapter_uses_the_shared_root(self):
+        """An absolute plan path reaches the candidate even from a git repository nested in the workspace."""
+        nested = self.root / "nested"
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        adapter = Path(__file__).resolve().parents[1] / ".github/hooks/scripts/user-prompt-transformed.py"
+        prompt = f"continue {self.store.plans / 'task-a/plan.md'}"
+        payload = {"sessionId": "nested", "cwd": str(nested), "prompt": prompt, "transformedPrompt": prompt}
+        env = {key: value for key, value in os.environ.items() if key not in {"PWF_PROJECT_ROOT", "CLAUDE_PROJECT_DIR"}}
+        result = subprocess.run([sys.executable, str(adapter)], input=json.dumps(payload), env=env, cwd="/",
+                                text=True, capture_output=True, check=True)
+        output = json.loads(result.stdout)["modifiedTransformedPrompt"]
+        self.assertTrue(output.startswith(prompt))
+        self.assertIn("Candidate task 'task-a'", output)
 
     def test_adapters_reserve_before_creation_and_ignore_delayed_post(self):
         for provider in ("codex", "claude", "copilot", "grok"):

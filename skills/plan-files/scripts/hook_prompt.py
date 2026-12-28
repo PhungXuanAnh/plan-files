@@ -2,9 +2,9 @@
 # skill: internal (run by hooks and adapters, not by the agent)
 """Prompt routing: suspend any prior lease and name the candidate plan for this prompt.
 
-Usage (provider JSON on stdin):
-  hook_prompt.py submit PROVIDER REPO_ROOT BIND_TOOL   UserPromptSubmit output envelope
-  hook_prompt.py candidate PROVIDER BIND_TOOL          bare candidate context, for an adapter to wrap
+Usage (provider JSON on stdin; prints the UserPromptSubmit output envelope):
+  hook_prompt.py submit PROVIDER REPO_ROOT BIND_TOOL
+An adapter with another envelope imports `logged_candidate`.
 A prompt made only of host task notifications keeps the lease pending verification.
 """
 from __future__ import annotations
@@ -12,10 +12,9 @@ from __future__ import annotations
 import json
 import os
 import sys
-import traceback
 
-from hook_runtime import (classify, context_output, log_dir, planning_disabled, preserved_process_state, shell_cwd, state,
-                          utc_timestamp)
+from hook_runtime import (LockedLog, classify, context_output, log_failure, planning_disabled, preserved_process_state,
+                          shell_cwd, state)
 from session_runtime import turn_id
 from session_state import remembered_project_roots
 from tool_results import prompt_notice
@@ -52,37 +51,31 @@ def prompt_candidate(provider: str, bind_tool: str, raw: str) -> str:
     return state("candidate-context", candidate, bind_tool, "--compact").output
 
 
-def user_prompt_submit(provider: str, repo_root: str, bind_tool: str, raw: str) -> str:
-    if not provider or not os.path.isdir(f"{repo_root}/skills/plan-files/scripts") or not os.access(bind_tool, os.X_OK):
-        return "{}"
-    directory = log_dir()
-    log_file = directory / "user-prompt-submit.log" if directory else None
-
-    def log(line: str) -> None:
-        if log_file is None:
-            return
-        try:
-            with open(log_file, "a") as output:
-                output.write(f"[{utc_timestamp()}] {line}\n")
-        except OSError:
-            pass
-
+def logged_candidate(provider: str, bind_tool: str, raw: str) -> str:
+    """Candidate context for an adapter; a routing failure is logged and never stops the prompt."""
+    log = LockedLog("user-prompt-submit.log")
     log(f"event=UserPromptSubmit provider={provider} root={shell_cwd()} input_bytes={len(raw.rstrip(chr(10)))}")
     try:
         context = prompt_candidate(provider, bind_tool, raw)
-    except Exception:  # Candidate routing used to run as its own process; its failure only meant no candidate.
-        traceback.print_exc()
+    except Exception as error:  # noqa: BLE001 - see "Failure policy" in references/routing-and-hooks.md
+        log_failure("prompt", provider, error)
         context = ""
-    if not context:
-        log("candidate=none")
+    log("candidate_context=emitted" if context else "candidate=none")
+    return context
+
+
+def user_prompt_submit(provider: str, repo_root: str, bind_tool: str, raw: str) -> str:
+    if not provider or not os.path.isdir(f"{repo_root}/skills/plan-files/scripts") or not os.access(bind_tool, os.X_OK):
         return "{}"
-    log("candidate_context=emitted")
+    context = logged_candidate(provider, bind_tool, raw)
+    if not context:
+        return "{}"
     return context_output("UserPromptSubmit", context)
 
 
 def cli() -> int:
     operation, *arguments = sys.argv[1:] or [""]
-    if operation not in {"submit", "candidate"}:
+    if operation != "submit":
         print(__doc__, file=sys.stderr)
         return 2
     try:
@@ -92,10 +85,7 @@ def cli() -> int:
     # Missing arguments fail the entry checks below and extra ones are ignored, as the Bash entrypoints did.
     padded = [*arguments, "", "", ""]
     with preserved_process_state(), remembered_project_roots():
-        if operation == "submit":
-            print(user_prompt_submit(*padded[:3], raw), end="")
-        else:
-            print(prompt_candidate(*padded[:2], raw), end="")
+        print(user_prompt_submit(*padded[:3], raw), end="")
     return 0
 
 

@@ -8,9 +8,8 @@ from pathlib import Path
 import sys
 
 from feedback_transport import contains_path, render, valid_file
-import hook_plan_checks as checks
-from hook_runtime import (bind_command, classify, doc_path, enter_project_root, helper_command, json_text, log_dir,
-                          plan_file, planning_disabled, privacy_key, script_path, shell_quote, state, utc_timestamp)
+from hook_runtime import (LockedLog, bind_command, classify, doc_path, enter_project_root, helper_command, json_text,
+                          plan_file, planning_disabled, privacy_key, script_path, shell_quote, state)
 
 ALLOW = "{}"
 
@@ -42,7 +41,7 @@ class PreToolGate:
         self.session = ""
         self.feedback_file = ""
         self.command = ""
-        self.log_file: Path | None = None
+        self.log_file: LockedLog | None = None
         self.bind_name = os.path.basename(self.bind_tool)
         self.bind_global_name = f"pwf-bind-{self.provider}"
 
@@ -60,13 +59,8 @@ class PreToolGate:
         message = message.split(" command=", 1)[0]
         if self.session:
             message = message.replace(f"session={self.session}", f"session={privacy_key(f'{self.provider}:{self.session}')}")
-        if self.log_file is None:
-            return
-        try:
-            with open(self.log_file, "a") as log:
-                log.write(f"[{utc_timestamp()}] provider={self.provider} {message}\n")
-        except OSError:
-            pass
+        if self.log_file is not None:
+            self.log_file(f"provider={self.provider} {message}")
 
     def block(self, reason: str) -> str:
         if not self.explain and self.feedback_file:
@@ -124,8 +118,7 @@ class PreToolGate:
     def run(self) -> str:
         enter_project_root()
         if not self.explain:
-            directory = log_dir()
-            self.log_file = directory / "pre-tool-use.log" if directory else None
+            self.log_file = LockedLog("pre-tool-use.log")
         self.binder = bind_command(self.provider, self.bind_tool)
         name = self.tool_name()
         self.log(f"event=PreToolUse input_bytes={len(self.raw.rstrip(chr(10)))}")
@@ -267,7 +260,7 @@ class PreToolGate:
             reason = (f"[plan-files] OWNERSHIP ACTION REQUIRED (not a permission failure and not an external blocker). Candidate '{candidate}' is pending for this prompt. Do not stop or report that the environment is blocked. Resolve ownership now by running exactly one action: SAME task -> {self.bind_line('bind', candidate)} OR DIFFERENT task -> {self.bind_line('release', candidate)}. After bind/release succeeds, retry the original tool call.")
         # The call named the adapter, so it was a routing attempt the recognizer refused.
         if not verb and (self.bind_name in self.command or self.bind_global_name in self.command):
-            reason = ("[plan-files] ROUTING COMMAND NOT RECOGNIZED: copy the command for your class below exactly as printed (literal absolute paths, no other shell variables or substitutions, only read-only commands chained after it).\n"
+            reason = ("[plan-files] ROUTING COMMAND NOT RECOGNIZED: copy the command for your class below exactly as printed and run it as its own call (literal absolute paths, no shell variables or substitutions; only read-only commands may follow it, so run helpers and scripts in the next call).\n"
                       + reason)
         self.log(f"session={self.session} candidate={candidate} decision=block-ownership tool={self.name} command={self.command[:180]}")
         if not self.explain:
@@ -302,8 +295,10 @@ class PreToolGate:
         discussion_hint = (f"If the user requested only discussion of this plan/workflow, run exactly: {discuss_line}. "
                            "This permits a discussion Stop while keeping execution gated; do not use it to pause authorized implementation.")
 
+        # Imported only for a session that owns a plan: the parser costs other sessions about 10 ms per call.
+        import hook_plan_checks as checks
         # Invalid format/profile/status blocks execution before Stop, including legacy plans.
-        integrity = checks.integrity_warning(plan)
+        integrity = checks.integrity_warning(plan, checks.read_plan(plan))
         if integrity:
             if self.maintenance_allowed(plan_dir):
                 self.log(f"session={self.session} plan={task} integrity=required decision=allow-integrity-repair tool={self.name}")
@@ -360,6 +355,13 @@ class PreToolGate:
         # A question whose answer is written down outside every plan still gets its file.
         if self.classify_ok("outside-every-plan", os.getcwd()):
             self.log(f"session={self.session} decision=allow-discussion-non-plan-write tool={self.name}")
+            return ALLOW
+        change = self.classify_output("system-change")
+        if change:
+            self.log(f"session={self.session} plan={task} decision=block-discussion-change tool={self.name}")
+            return self.block(f"[plan-files] DISCUSSION ONLY. `{change}` changes files, a repository, a service or remote data, and a discussion only reads and records. If this prompt already authorizes that work, run: {activate_line}. Otherwise answer without it, or wait for a new user prompt.")
+        if self.classify_ok("delegation-tool"):
+            self.log(f"session={self.session} plan={task} decision=allow-discussion-delegation tool={self.name}")
             return ALLOW
         # A shell command with no recognizable write cannot disturb the plan, whatever it runs.
         if self.classify_ok("non-mutating-shell"):

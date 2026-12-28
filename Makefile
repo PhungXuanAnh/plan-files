@@ -7,17 +7,14 @@
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-test: ## Run planning contract tests
-	@python3 tests/test-session-state.py
-	@python3 tests/test-turn-lifecycle.py
-	@python3 tests/test-plan-commands.py
-	@python3 tests/test-ownership-flow.py
-	@bash tests/test-planning-contract.sh
-	@bash tests/test-project-root-resolution.sh
-	@bash tests/test-codex-global-hooks.sh
-	@bash tests/test-claude-global-hooks.sh
-	@bash tests/test-grok-global-hooks.sh
-	@bash tests/test-agy-global-hooks.sh
+TEST_FILES := $(wildcard tests/test-*.py tests/test-*.sh)
+TEST_JOBS ?= 4
+
+# One line per passing file; a failing file prints its whole output and fails the target.
+test: ## Run planning contract tests, TEST_JOBS files at a time
+	@printf '%s\n' $(TEST_FILES) | xargs -P $(TEST_JOBS) -I{} bash -c ' \
+		case {} in *.py) runner=python3 ;; *) runner=bash ;; esac; \
+		if output=$$($$runner {} 2>&1); then echo "ok   {}"; else echo "FAIL {}"; echo "$$output"; exit 1; fi'
 
 behavioral-eval: ## Run isolated long-run planning-memory evaluation
 	@python3 "$(SKILL_SRC)/scripts/behavioral_eval.py"

@@ -8,7 +8,7 @@ Before a phase, read bounded overview and only the phase/decision/finding detail
 
 Give each phase executable acceptance outcomes. After meaningful work, keep verification, current errors, and touched files current. When a phase creates or selects a handoff result, add it to `## Outputs` right away (for example, immediately after opening the PR) and review that list when the phase completes. When an item becomes true, checkpoint immediately. A phase completes only after its acceptance outcomes pass.
 
-When Current Phase settles, advance to the next non-settled phase and continue in the same turn. Commentary may report progress; final output is only for terminal state. Completing one item or phase, updating Resume Checkpoint, or receiving a Stop continuation is not permission to stop.
+When Current Phase settles, advance to the next non-settled phase and continue in the same turn. Commentary may report progress; final output is only for terminal state. Completing one item or phase, updating Resume Checkpoint, or receiving a Stop continuation is not permission to stop. A Stop repeated without any plan change ends the turn after the [no-progress limit](routing-and-hooks.md#stop-without-progress); that leaves the work unfinished and is not completion.
 
 Append a phase only for the same goal. Phase 13+ uses history-first rollover: archive the oldest eligible non-current complete phase, preserve the monotonic high-water id, then allocate the new id. If twelve hot phases are all unfinished, finish/compact them or split work with a genuinely independent goal/owner.
 
@@ -48,7 +48,7 @@ Retain errors by future value:
 
 ## Async waits
 
-Run `plan_state.py`, `plan_edit.py`, `plan_checkpoint.py`, session binding/root resolution and their path discovery in the foreground. Use the script directory next to the loaded `SKILL.md`; do not scan the home directory to rediscover a known installation. These are short, dependency-bearing operations: wait for the result before another plan mutation or implementation step. Do not combine them with a background build/test command; split the calls.
+Run `plan_state.py`, `plan_edit.py`, `plan_checkpoint.py`, session binding/root resolution and their path discovery in the foreground. Use the script directory next to the loaded `SKILL.md`; do not scan the home directory to rediscover a known installation. These are short, dependency-bearing operations: wait for the result before another plan mutation or implementation step. Do not combine them with a background build/test command; split the calls. Independent jobs may run in parallel inside one call when a bare `wait` joins them (`make a & make b & wait`).
 
 Grok exposes `background` (some versions/tools use `is_background`); Claude exposes `run_in_background`. Keep the applicable flag false. For Codex or another tool that yields a running session after its foreground time budget, use the returned wait/output tool in the same turn. Do not rerun a still-running checkpoint: collect its result first. Keep waits bounded so user updates remain possible.
 

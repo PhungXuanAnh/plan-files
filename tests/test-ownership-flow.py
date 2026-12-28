@@ -435,6 +435,8 @@ P1.1
                     ("Bash", {"command": 'curl -sS "https://example.com/api/tasks"'}),
                     ("Bash", {"command": f"PLANE_INSECURE=1 {shlex.quote(str(self.project / 'get-task.sh'))} 'per_page=100'"}),
                     ("mcp__plane__plane_search", {"query": "rds"}),
+                    ("ToolSearch", {"query": "rds"}),
+                    ("Agent", {"prompt": "find the RDS docs"}),
                 ]
                 for tool, tool_input in recorded:
                     self.assertNotIn(self.hook(provider, "pre-tool-use.sh", tool=tool,
@@ -457,6 +459,9 @@ P1.1
                     self.assertIn(result.get("decision"), {"block", "deny"}, tool_input)
                     self.assertIn("Record decisions/findings", result.get("reason", ""), tool_input)
                     self.assertIn('bind task-a --reason', result.get("reason", ""), tool_input)
+                pushed = self.hook(provider, "pre-tool-use.sh", "cd . && git push origin HEAD")
+                self.assertIn(pushed.get("decision"), {"block", "deny"})
+                self.assertIn("`git push origin HEAD` changes", pushed["reason"])
                 # Destructive and unlocatable writes stay refused as before.
                 for tool, tool_input in (
                     ("Bash", {"command": f"rm -rf {shlex.quote(str(self.project / 'src'))}"}),

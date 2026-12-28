@@ -52,7 +52,7 @@ Every phase heading is inside `## Phases` and has this form:
 ### Phase 2: Implement migration
 ```
 
-Use exactly one status body line; inline status markers on headings are invalid:
+Use exactly one status body line, unindented and with nothing after the status or its reason; inline status markers on headings are invalid:
 
 ```markdown
 - **Status:** pending

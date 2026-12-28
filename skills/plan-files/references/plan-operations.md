@@ -206,7 +206,7 @@ Archive command JSON adds `transaction_id` on committed writes (`null` for dry r
 
 ## Limits and recovery
 
-The bind adapter's `tools TASK --command ...` diagnostic returns schema 1: `matches` (at most 16 receipt/generation pairs), total `match_count`, `command_sha256`, and recovery instructions. It reads only this session's pending receipts. `ack-rejected` requires the same command and one inspected receipt/generation plus a reason asserting a received native pre-execution denial; it returns `acknowledged_rejection`, `remaining_tools`, and `authority_changed: false`. This explicit recovery is not automatic host evidence. Both work before binding without granting execution. See [rejected-call recovery](routing-and-hooks.md#rejected-call-recovery) for the required evidence and exclusions.
+The bind adapter's `tools TASK --command ...` diagnostic returns schema 1: `matches` (at most 16 receipt/generation pairs), total `match_count`, `command_sha256`, and recovery instructions. It reads only this session's pending receipts. `ack-rejected` requires the same command and one inspected receipt/generation plus a reason asserting a received native pre-execution denial; it returns `acknowledged_rejection`, `remaining_tools`, and `authority_changed: false`. This explicit recovery is not automatic host evidence. Both work before binding without granting execution. See [rejected-call recovery](recovery.md#rejected-call-recovery) for the required evidence and exclusions.
 
 The maintenance ceilings are listed under Limits in `SKILL.md`. Crossing a ceiling is not malformed state: reads and plan-local repair remain allowed, while unrelated mutation waits for compaction or task splitting.
 

@@ -299,8 +299,6 @@ def _validated_state(path: Path):
     nums = [phase.num for phase in state.phases]
     if not nums or len(nums) != len(set(nums)):
         raise EditError("phase numbers must be unique and at least one phase must exist")
-    if any(not phase.status for phase in state.phases):
-        raise EditError("every phase must have one recognized status")
     if state.current_phase is not None and not state.phase(state.current_phase):
         raise EditError("Current Phase must name an existing phase")
     return state

@@ -60,14 +60,16 @@ Shared files, branch or repo are weak evidence. A text-only answer needs no rout
   user) never goes into this plan: make the plan edits, run `release <task-id>`, then do it.
 - **Discussion:** recording findings or decisions needs a fresh `overview` and may wait for another
   executor. If this prompt also authorizes execution, upgrade with
-  `bind <task-id> --reason "<user authorization>"`; needing a tool is not authorization.
+  `bind <task-id> --reason "<user authorization>"`; needing a tool is not authorization. Hooks
+  refuse commands known to change a system (`git push`, `kubectl delete`); for a script or API call
+  they cannot judge, run only what reads.
 - **A PreTool ownership denial is a routing step, not a blocker:** run its command and retry the
   call. If it names a feedback file, read that first (any call containing that path is allowed).
   Never release a continuing plan to unlock tools; within an owned prompt use `resolve`, not
   another bind.
 - **Bind says `RESERVED`:** don't retry; follow
-  [native exit recovery](references/routing-and-hooks.md#native-exit-recovery). A tool receipt that
-  never completed: [rejected-call recovery](references/routing-and-hooks.md#rejected-call-recovery).
+  [native exit recovery](references/recovery.md#native-exit-recovery). A tool receipt that
+  never completed: [rejected-call recovery](references/recovery.md#rejected-call-recovery).
   Root resolution, other ownership questions, disabling the workflow:
   [routing and hooks](references/routing-and-hooks.md).
 - **Without hooks:** pass explicit plan paths and don't claim session isolation.
@@ -143,8 +145,10 @@ python3 <skill-dir>/scripts/plan_checkpoint.py --plan <task-dir>/plan.md assert-
 
 `session_finish: at_stop` in the output means done: end the reply. When a check names an issue, fix
 it and rerun ([finalization](references/work-loop-and-maintenance.md#finalization)). Stop-hook
-feedback means continue or repair, never stop. To pause with blocked/deferred work, use
-`plan_edit.py pause` then `plan_checkpoint.py park --reason ...` ([pausing](references/plan-operations.md#pausing)).
+feedback means continue or repair, never stop; after five repeats without a plan change the turn ends
+unfinished, so make the `LAST ATTEMPT` reply say what is unfinished and why. To pause with
+blocked/deferred work, use `plan_edit.py pause` then `plan_checkpoint.py park --reason ...`
+([pausing](references/plan-operations.md#pausing)).
 
 ## Limits
 

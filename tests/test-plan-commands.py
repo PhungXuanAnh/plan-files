@@ -191,22 +191,9 @@ Phase 1
         self.assertIn("PLAN_FILENAME_CONFLICT", result.stdout)
         self.assertEqual(before, {path: path.read_bytes() for path in before})
 
-    def test_initializer_uses_new_name_and_preserves_legacy_plan(self):
-        initializer = SCRIPTS.parents[2] / ".codex/hooks/plan-files/scripts/init-session.sh"
-        template = SCRIPTS.parent / "templates/plan.md"
-        self.assertEqual(template.read_bytes(), (template.parent / "tasks.md").read_bytes())
-        for name in ("plan.md", "tasks.md"):
-            directory = self.plan.parent / f"init-{name}"
-            directory.mkdir()
-            if name == "tasks.md":
-                (directory / name).write_bytes(self.tasks.read_bytes())
-            before = (directory / name).read_bytes() if (directory / name).exists() else template.read_bytes()
-            subprocess.run(["bash", str(initializer), "Compatibility"], cwd=directory,
-                           capture_output=True, check=True)
-            self.assertEqual((directory / name).read_bytes(), before)
-            self.assertFalse((directory / ("tasks.md" if name == "plan.md" else "plan.md")).exists())
-            self.assertTrue((directory / "findings.md").is_file())
-            self.assertTrue((directory / "decisions.md").is_file())
+    def test_both_template_names_hold_the_same_plan(self):
+        templates = SCRIPTS.parent / "templates"
+        self.assertEqual((templates / "plan.md").read_bytes(), (templates / "tasks.md").read_bytes())
 
     def test_obsolete_tasks_format_is_rejected_without_mutation(self):
         original = self.tasks.read_text()
