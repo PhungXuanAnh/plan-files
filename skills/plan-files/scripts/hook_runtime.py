@@ -62,7 +62,8 @@ def run_cli(name: str, *args: str, stdin: str = "") -> CliResult:
                 if isinstance(code, str):
                     print(code, file=sys.stderr)
                     code = 1
-            except Exception:  # noqa: BLE001 - an uncaught error ends a script with status 1
+            except Exception as error:  # noqa: BLE001 - see "Failure policy" in references/routing-and-hooks.md
+                log_failure(name, os.environ.get("PWF_SESSION_ADAPTER", "unknown"), error)
                 traceback.print_exc()
                 code = 1
     finally:
@@ -117,7 +118,8 @@ def shell_cwd() -> str:
 
 
 def planning_disabled() -> bool:
-    return os.environ.get("PLANNING_DISABLED", "0") == "1" or os.path.exists(".plan-files-skip")
+    from session_state import planning_disabled as disabled
+    return disabled(Path.cwd())
 
 
 def plan_file(plan_dir: str | Path) -> str:

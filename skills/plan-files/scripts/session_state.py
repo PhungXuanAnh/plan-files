@@ -103,6 +103,10 @@ def project_root(start: Path | None = None) -> Path:
     return root
 
 
+def planning_disabled(root: Path) -> bool:
+    return os.environ.get("PLANNING_DISABLED") == "1" or (root / ".plan-files-skip").exists()
+
+
 def planning_root(root: Path) -> Path:
     return root / "tmp/plan-files"
 
@@ -188,7 +192,7 @@ class SessionStore:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.plans = planning_root(self.root)
-        if os.environ.get("PWF_READ_ONLY") != "1":
+        if os.environ.get("PWF_READ_ONLY") != "1" and not planning_disabled(self.root):
             self.open_records()
 
     @property
@@ -225,7 +229,7 @@ class SessionStore:
         return any(p.exists() for p in (self.root / ".plan-files", self.root / ".git", self.plans))
 
     def enabled(self) -> None:
-        if os.environ.get("PLANNING_DISABLED") == "1" or (self.root / ".plan-files-skip").exists():
+        if planning_disabled(self.root):
             raise SessionError("plan-files is disabled for this project or session")
 
     def route(self, provider: str, session: str) -> Path:
@@ -238,8 +242,8 @@ class SessionStore:
         if not valid_task(task):
             raise SessionError("invalid planning task id")
         path = self.plans / task
-        if path.resolve().parent != self.plans.resolve():
-            raise SessionError("planning task resolves outside this project's plan root")
+        if resolve_plan_file(path).resolve().parent != self.plans.resolve() / task:
+            raise SessionError(f"planning task {task} is a symbolic link; use the task folder that holds its plan file")
         if exists and not resolve_plan_file(path).is_file():
             raise SessionError(f"invalid or missing planning task: {task}")
         return path

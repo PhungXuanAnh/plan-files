@@ -683,6 +683,14 @@ P1.1
             findings.write_text("## Current Summary\n-\n")
             for _ in range(2):
                 self.assertIn("RESTORE STATE ACTION REQUIRED", self.hook(provider, "post-tool-use.sh")["additionalContext"])
+            self.run_command([sys.executable, str(SCRIPTS / "plan_state.py"), "overview", str(self.tasks)], provider)
+            repair = f"*** Begin Patch\n*** Add File: {findings}\n+x\n"
+            allowed = self.hook(provider, "pre-tool-use.sh", tool="apply_patch",
+                                tool_input={"command": f"{repair}*** End Patch\n"})
+            self.assertNotIn(allowed.get("decision"), {"block", "deny"})
+            blocked = self.hook(provider, "pre-tool-use.sh", tool="apply_patch",
+                                tool_input={"command": f"{repair}*** Add File: app.py\n+x\n*** End Patch\n"})
+            self.assertIn("RESTORE STATE", blocked["reason"], "a repair must not carry project edits")
             findings.write_text(saved)
             self.assertNotIn("RESTORE STATE ACTION REQUIRED", self.hook(provider, "post-tool-use.sh").get("additionalContext", ""))
 
@@ -769,10 +777,11 @@ P1.1
                 for tool, tool_input in (
                     (None, {"command": f"cat {shlex.quote(str(alias / 'SKILL.md'))}"}),
                     ("Read", {"file_path": str(alias / "SKILL.md")}),
+                    ("Skill", {"skill": "plan-files"}),
                 ):
                     self.hook(provider, "pre-tool-use.sh", tool=tool, tool_input=tool_input)
                     self.assertNotIn(self.hook(provider, "pre-tool-use.sh", "touch app.py").get("decision"),
-                                     {"block", "deny"}, "an installed symlink read must clear the gate")
+                                     {"block", "deny"}, "an installed symlink read or a skill load must clear the gate")
                     self.state(provider, "skill-loaded", provider, "fixture", "clear")
 
     def test_discussion_allows_the_report_the_user_asked_for(self):

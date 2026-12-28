@@ -54,6 +54,11 @@ GLOBAL_COMMANDS := plan_state.py plan_edit.py plan_checkpoint.py pwf-bind-codex 
 # the short-name contract test puts its own command directory on PATH.
 TEST_PATH := $(shell printf '%s' "$$PATH" | tr ':' '\n' | grep -vxF '$(COMMAND_DIR)' | paste -sd: -)
 test behavioral-eval: export PATH := $(TEST_PATH)
+# The outermost marker or repository above a test workspace would become its root, so TMPDIR must have none.
+TEST_TMPDIR := $(shell cd "$${TMPDIR:-/tmp}" && \
+	if [ "$$(env -u CLAUDE_PROJECT_DIR bash '$(SKILL_SRC)/scripts/resolve-project-root.sh')" = "$$(pwd -P)" ] \
+	&& [ ! -e .plan-files ]; then pwd -P; else echo /tmp; fi)
+test behavioral-eval: export TMPDIR := $(TEST_TMPDIR)
 
 CODEX_HOOKS_SRC := $(REPO_ROOT)/.codex/hooks.json.sample
 CLAUDE_CODE_SETTINGS_SRC := $(REPO_ROOT)/.claude/settings.json.sample

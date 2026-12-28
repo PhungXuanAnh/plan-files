@@ -139,11 +139,15 @@ P1.1
         from hook_runtime import log_dir
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.root)
-        with patch.object(hook_lifecycle, "run_policy", side_effect=KeyError("private input")):
-            self.assertEqual(hook_lifecycle.lifecycle("pre", "claude", [], "{}"), "{}\n")
+        bind_tool = str(ROOT / ".claude/hooks/plan-files/scripts/bind-session.sh")
+        # The second error is raised by a script the policy runs.
+        for failing, error in (("hook_lifecycle.run_policy", KeyError), ("session_state.main", RuntimeError)):
+            with patch(failing, side_effect=error("private input")):
+                self.assertEqual(json.loads(hook_lifecycle.lifecycle("pre", "claude", [bind_tool, "Claude"], "{}")), {})
         log = (log_dir() / "hook-failures.log").read_text()
         self.assertIn("event=pre provider=claude error=IsADirectoryError at=session_state.py", log)
         self.assertIn("error=KeyError", log)
+        self.assertIn("error=RuntimeError", log)
         self.assertNotIn("private input", log)
 
     def test_concurrent_discussion_freshness_and_inflight_writes(self):
@@ -335,15 +339,20 @@ P1.1
         file = self.store.route("codex", "writer")
         command = {"tool_name": "exec_command", "tool_use_id": "launch",
                    "tool_input": {"cmd": "python3 build.py"}}
-        begin_tool(self.store, "codex", "writer", command)
-        end_tool(self.store, "codex", "writer", {**command, "tool_response": {"session_id": 42, "output": "building; Exit code: 0"}})
-        self.assertTrue(self.store.busy(file))
-        with self.assertRaises(SessionError):
-            self.store.transition("codex", "writer", "handoff", "task-a")
         poll = {"tool_name": "write_stdin", "tool_use_id": "poll", "tool_input": {"session_id": 42}}
-        begin_tool(self.store, "codex", "writer", poll)
-        end_tool(self.store, "codex", "writer", {**poll, "tool_response": {"exit_code": 0, "output": "built"}})
-        self.assertFalse(self.store.busy(file))
+        # The program prints a finished status itself while the host still reports it as running.
+        for running, finished in (
+                ({"session_id": 42, "output": "building; Exit code: 0"}, {"exit_code": 0, "output": "built"}),
+                ("Process running with session ID 42\nOutput:\nstep 1 Exit code: 0\n",
+                 "Process exited with code 0\nOutput:\nbuilt\n")):
+            begin_tool(self.store, "codex", "writer", command)
+            end_tool(self.store, "codex", "writer", {**command, "tool_response": running})
+            self.assertTrue(self.store.busy(file))
+            with self.assertRaises(SessionError):
+                self.store.transition("codex", "writer", "handoff", "task-a")
+            begin_tool(self.store, "codex", "writer", poll)
+            end_tool(self.store, "codex", "writer", {**poll, "tool_response": finished})
+            self.assertFalse(self.store.busy(file))
 
         with self.assertRaisesRegex(SessionError, "untracked shell detachment"):
             begin_tool(self.store, "codex", "writer", {**command, "tool_input": {"cmd": "python3 build.py &"}})

@@ -287,7 +287,11 @@ Phase 1
         explain = [sys.executable, str(SCRIPTS / "hook_explain.py"), "--provider", "codex", "--session-id", "a",
                    "--project-root", str(self.root), "--command", "ls"]
         self.assertIn("superseded session records", subprocess.run(explain, capture_output=True, text=True).stdout)
-        self.assertTrue(legacy.exists())
+        skip = self.root / ".plan-files-skip"
+        skip.touch()
+        SessionStore(self.root)
+        self.assertTrue(legacy.exists(), "a disabled project must keep its records as they are")
+        skip.unlink()
         store = SessionStore(self.root)
         self.assertFalse(legacy.exists())
         self.assertEqual(store.pending("codex", "a"), "task-a")
@@ -305,6 +309,9 @@ Phase 1
         (workspace / ".plan-files").touch()
         (workspace / "tmp").symlink_to(storage)
         SessionStore(workspace).claim("codex", "owner", "shared")
+        (storage / "plan-files/alias").symlink_to("shared")
+        with self.assertRaisesRegex(SessionError, "symbolic link"):
+            SessionStore(workspace).claim("claude", "other", "alias")
         physical = storage / "plan-files/shared/plan.md"
         for start, refusal in ((workspace, "reserved by another session"), (storage, "cannot tell which workspace")):
             result = subprocess.run(

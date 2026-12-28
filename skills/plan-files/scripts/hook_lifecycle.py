@@ -8,7 +8,7 @@ from datetime import datetime
 
 from feedback_transport import feedback_path, render
 from hook_runtime import classify, log_failure, preserved_process_state
-from session_state import SessionError, SessionStore, project_root, remembered_project_roots
+from session_state import SessionError, SessionStore, planning_disabled, project_root, remembered_project_roots
 from session_runtime import (begin_collection, begin_tool, end_tool, reconcile_background, reconcile_notifications,
                              reconcile_tool_results, reconcile_turn_end, turn_id)
 
@@ -18,7 +18,7 @@ def handle(event: str, provider: str, arguments: list[str], raw: str) -> str:
     payload = json.loads(raw or "{}")
     session = payload.get("session_id") or payload.get("sessionId")
     store = SessionStore(project_root())
-    enabled = session and store.accepts_state() and os.environ.get("PLANNING_DISABLED") != "1" and not (store.root / ".plan-files-skip").exists()
+    enabled = session and store.accepts_state() and not planning_disabled(store.root)
     if enabled and "--explain" not in arguments:
         reconcile_tool_results(store, provider, session, payload)
         reconcile_notifications(store, provider, session, payload)

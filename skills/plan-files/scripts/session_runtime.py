@@ -196,8 +196,9 @@ def background_result(payload: dict) -> tuple[str, bool]:
             result = json.loads(result)
         except ValueError:
             pass
-    # Structured native status wins; stdout may itself contain status-like text.
-    text = result if isinstance(result, str) else ""
+    # Structured native status wins. In a text result Codex writes its status above "Output:"; the
+    # program's own output, which may contain the same words, follows.
+    status = result.partition("\nOutput:")[0] if isinstance(result, str) else ""
     handle = ""
     running = False
     if isinstance(result, dict):
@@ -206,14 +207,14 @@ def background_result(payload: dict) -> tuple[str, bool]:
             state = result
         handle = state.get("session_id") or state.get("shellId") or state.get("backgroundTaskId") or state.get("task_id") or ""
         running = bool(handle) and state.get("exit_code", state.get("exitCode")) is None
-    match = re.search(r"(?:Process running with session ID|Shell ID|Background task ID)[: ]+(\S+)", text)
+    match = re.search(r"(?:Process running with session ID|Shell ID|Background task ID)[: ]+(\S+)", status)
     if match:
         handle, running = match[1], True
     if name in {"write_stdin", "read_bash", "taskoutput"} and isinstance(args, dict):
         handle = args.get("session_id") or args.get("shellId") or args.get("task_id") or handle
     terminal = (isinstance(result, dict) and (state.get("exit_code", state.get("exitCode")) is not None
                 or state.get("status") in {"completed", "failed", "killed"})) or bool(
-        re.search(r"(?:Process exited with code|Exit code:|exited with exit code)\s*-?\d+", text))
+        re.search(r"(?:Process exited with code|Exit code:|exited with exit code)\s*-?\d+", status))
     if not handle or not (running or terminal):
         return "", False
     family = "shell" if name in {"bash", "read_bash", "taskoutput"} else "exec"

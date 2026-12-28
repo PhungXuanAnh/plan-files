@@ -192,12 +192,11 @@ class PreToolGate:
 
     def mutation_gate(self) -> str | None:
         mutation = classify("mutation-plan-id", os.getcwd(), stdin=self.raw)
-        self.mutation_plan = mutation.output
         if mutation.returncode == 2:
             self.log(f"session={self.session} decision=block-ambiguous-plan-mutation tool={self.name}")
             return self.block("[plan-files] PLAN MUTATION BLOCKED. This tool call targets Markdown in more than one planning task. Split it into one plan directory per call so session ownership is deterministic.")
         self.plan_dir = self.state_output("resolve", self.provider, self.session)
-        target = self.mutation_plan
+        target = mutation.output
         if not target:
             return None
         if self.plan_dir:
@@ -325,7 +324,7 @@ class PreToolGate:
 
         restore = checks.restore_warning(plan_dir, with_discussion=True)
         if restore:
-            if self.mutation_plan or self.maintenance_allowed(plan_dir):
+            if self.maintenance_allowed(plan_dir):
                 self.log(f"session={self.session} plan={task} restore=required decision=allow-restore-repair tool={self.name}")
                 return ALLOW
             self.log(f"session={self.session} plan={task} restore=required decision=block-restore-state tool={self.name}")

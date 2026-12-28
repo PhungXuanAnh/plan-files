@@ -1494,11 +1494,14 @@ def payload_cwd(payload: dict) -> str:
 
 
 def names_skill_document(payload: dict, skill_md: str) -> bool:
-    """Recognize the entrypoint through canonical or installed symlink paths."""
+    """Recognize the entrypoint through canonical or installed symlink paths, or a skill tool that loads it by name."""
     if not skill_md or not is_read_only_call(payload):
         return False
     target = os.path.realpath(skill_md)
     tool_input = payload_tool_input(payload)
+    tool_name = str(payload.get("tool_name") or payload.get("toolName") or "")
+    if tool_name.lower() == "skill" and isinstance(tool_input, dict):
+        return tool_input.get("skill") == Path(target).parent.name
     candidates = list(strings(tool_input))
     for segment in shell_segments(shell_command_text(tool_input)) or []:
         candidates.extend(segment.argv)
