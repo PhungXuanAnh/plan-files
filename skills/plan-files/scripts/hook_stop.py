@@ -14,13 +14,19 @@ import time
 
 import hook_plan_checks as checks
 from hook_post_tool import integer, locked, read_state
-from hook_runtime import LockedLog, enter_project_root, json_text, plan_file, planning_disabled, privacy_key, state
+from hook_runtime import (LockedLog, bind_command, enter_project_root, json_text, plan_file, planning_disabled,
+                          privacy_key, shell_quote, state)
+from plan_state import finalizability_issues
 from session_runtime import turn_id
 
 ALLOW = "{}"
 NO_PROGRESS_LIMIT = 5
 LAST_ATTEMPT_WARNING = (" LAST ATTEMPT: the next Stop without a plan change ends this turn with the work unfinished. If you "
                         "cannot continue, make your next reply say plainly what is unfinished, why, and what the user can do.")
+
+
+def text_digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 class StopPolicy:
@@ -147,14 +153,13 @@ class StopPolicy:
         plan = plan_file(plan_dir)
         log = self.log
         log("=== agent-stop ===")
-        log(f"scope provider={self.provider} task={os.path.basename(plan_dir)} session={privacy_key(f'{self.provider}:{self.session}')}")
-        log(f"cwd: {os.getcwd()}")
-        log(f"plan source: {self.provider} session lease -> {plan_dir} -> {plan}")
+        task = os.path.basename(plan_dir)
+        log(f"scope provider={self.provider} task={privacy_key(task)} session={privacy_key(f'{self.provider}:{self.session}')}")
         log(f"stdin bytes={len(self.raw.rstrip(chr(10)))}")
         if not os.path.isfile(plan):
-            log(f"{plan or 'plan.md'}: ABSENT -> emitting {{}} (no-op)")
+            log("plan: ABSENT -> emitting {} (no-op)")
             return "{}\n"
-        log(f"{plan}: present ({os.path.getsize(plan)} bytes)")
+        log(f"plan: present ({os.path.getsize(plan)} bytes)")
 
         plan_view = checks.read_plan(plan)
         counts = checks.PhaseCounts(plan_view)
@@ -168,17 +173,22 @@ class StopPolicy:
 
         integrity = checks.integrity_warning(plan, plan_view)
         if integrity:
-            return self.refuse(integrity, f"integrity:{hashlib.sha256(integrity.encode()).hexdigest()}") + "\n"
+            return self.refuse(integrity, f"integrity:{text_digest(integrity)}") + "\n"
 
         if counts.settled >= counts.total:
             # Both relinquish execution; paused tasks keep their resume association.
             if counts.blocked == 0 and counts.deferred == 0 and counts.total > 0:
-                finish = state("finish", self.provider, self.session, os.path.basename(plan_dir), self.generation)
+                finish = state("finish", self.provider, self.session, task, self.generation)
                 if not finish.ok:
                     if self.awaits_notification():
                         log("decision: ALL COMPLETE, AWAITING BACKGROUND WORK -> lease retained until the host notification")
                         return "{}\n"
-                    return self.refuse(f"[plan-files] {(finish.stdout + finish.stderr).rstrip(chr(10))}", "release")
+                    report = (finish.stdout + finish.stderr).rstrip("\n")
+                    if finalizability_issues(plan_view):
+                        release = (f"PWF_PROJECT_ROOT={shell_quote(os.getcwd())} "
+                                   f"{bind_command(self.provider, self.bind_tool)} release {shell_quote(task)}")
+                        report += f". If this prompt did no work under this finished plan, run {release} instead."
+                    return self.refuse(f"[plan-files] {report}", f"release:{text_digest(report)}")
                 log(f"decision: ALL COMPLETE ({counts.complete}/{counts.total}) -> lease finished, pointer untouched, allow stop")
             else:
                 refused = self.yield_execution()

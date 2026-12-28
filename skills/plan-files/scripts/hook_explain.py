@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import subprocess
 
+from session_state import planning_root, project_root
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -22,6 +24,11 @@ def main() -> int:
     session = args.session_id or os.environ.get(session_vars[args.provider])
     if not session:
         parser.error("--session-id is required when no verified session environment is available")
+    legacy_sessions = planning_root(project_root(args.project_root)) / ".sessions"
+    if legacy_sessions.is_dir():
+        print(json.dumps({"ok": False, "error": f"{legacy_sessions} holds session records of an older version; the next "
+                          "hook event or planning command in this workspace moves them, then run this again"}))
+        return 2
     scripts = Path(__file__).resolve().parent
     repo = scripts.parents[2]
     adapters = {"copilot": repo / ".github/hooks/scripts"}

@@ -20,7 +20,7 @@ This repository contains one host-neutral planning skill plus provider-specific 
   - `plan_edit.py` — fingerprinted structural/section edits and transactional lifecycle operations.
   - `session_state.py` (stable `session-state.sh` launcher) and `resolve-project-root.sh` — resumable associations, exclusive execution, shared helper locking, and workspace resolution. `session_runtime.py` tracks runtime identity/in-flight tools; `hook_lifecycle.py` coordinates guarded lifecycle events. `tool_results.py` normalizes bounded host-recorded terminal errors; raw tool output is not lifecycle evidence. `tool_recovery.py` provides explicit, exact-command acknowledgement of a received pre-execution denial when a host omits its terminal event; it never grants ownership or clears unrelated receipts.
   - `hook_pre_tool.py` (entry `pre-tool-gate.sh`) and `maintenance-tool-allowed.py` — restore/maintenance enforcement and semantic tool classification. `shell_commands.py` holds what each known shell program reads or changes; add a program there, not in a gate.
-  - `hook_post_tool.py` and `hook_stop.py` (entries `hook-post-tool-use.sh`, `hook-agent-stop.sh`) — canonical PostTool and Stop policy; `hook_plan_checks.py` holds the plan checks and warnings every event shares, on top of `plan_state.py`, the only plan parser.
+  - `hook_post_tool.py` and `hook_stop.py` (entries `hook-post-tool-use.sh`, `hook-agent-stop.sh`) — canonical PostTool and Stop policy; `hook_plan_checks.py` holds the plan checks and warnings every event shares, on top of `plan_state.py`, the only plan parser and the only owner of the closing conditions (`finalizability_issues`).
   - `hook_prompt.py` (entry `hook-user-prompt-submit.sh`) and `hook-bind-session.sh` — shared prompt and session-binding behavior for providers with compatible envelopes.
   - `hook_runtime.py` — runs `session_state.py`, `maintenance-tool-allowed.py` and `plan_state.py` command lines in the hook process, plus hook logs and command spelling. Every hook event is one Python process: never start another Python process from a hook policy.
   - `python-launcher.sh` — starts every hook and helper with the first `python3` on PATH that is not a version-manager shim, with `-S` (`PWF_PYTHON` overrides). `hook-common.sh` is a thin shell API for Bash callers and delegates to the Python core.
@@ -56,7 +56,7 @@ ${XDG_STATE_HOME:-~/.local/state}/plan-files/<root name>-<root hash>/
 - `SessionStore` moves legacy `<project-root>/tmp/plan-files/.sessions/` records into `sessions/` on first open; a record already there wins.
 - An execution lease exclusively reserves a task; a persistent association only nominates it for resumption. Valid Stop and SessionEnd release execution, while blocked Stop and outstanding tools retain it. Read-only discussions may coexist; record writes require exclusive access and a fresh snapshot. `.sessions/` is the only ownership source and `.plan-files` only marks the root. New prompts use the session’s prior task or an explicit plan path; unrelated sessions receive no candidate or plan enforcement.
 - On every new prompt, classify the candidate as `SAME`, `DIFFERENT`, or `AMBIGUOUS`. Bind before loading SAME state; never mutate a DIFFERENT candidate; ask before changing an AMBIGUOUS one.
-- `overview`/`resume-pack` schema 2 has a strict 4 KiB serialized cap and names targeted follow-up reads for shortened sections.
+- `overview`/`resume-pack` schema 2 has a strict cap of 4,096 serialized characters and names targeted follow-up reads for shortened sections.
 - `restore-check` schema 1 validates non-placeholder identity/resume fields, Active Item, verification, decisions/findings, and handoff/external-evidence freshness without returning complete file bodies.
 - Use `plan_checkpoint.py` immediately when an Active Item's evidence becomes true. Do not independently edit checkbox, phase status, Current Phase, and Active Item.
 - Use `plan_edit.py` for phase/item/archive mutations; `phase-add --item ... --start` assembles execution state atomically. Direct Markdown edits are appropriate for short narrative sections. Keep execution transitions in `plan_checkpoint.py`.
@@ -78,7 +78,7 @@ Maintenance limits are enforcement boundaries, not reasons to truncate:
 - Keep one coherent goal in one bounded `plan.md`. Add Phase 13+ only for the same goal.
 - `phase-add` and `compact-oldest` history-first archive the oldest eligible non-current complete phase and preserve a monotonic phase-id high-water mark.
 - Never evict pending/current/blocked/deferred work or delete evidenced work to meet a limit. Split only work with an independent goal or ownership boundary.
-- Rollover and phase/entry archival use `.plan-edit-transaction.json` under a plan-directory lock. The next `plan_edit.py` invocation automatically reconciles interrupted history/tasks writes; fingerprint conflicts fail closed. Do not edit the journal manually.
+- Rollover and phase/entry archival use `.plan-edit-transaction.json` under a plan-directory lock. The next `plan_edit.py` or `plan_checkpoint.py` write automatically reconciles interrupted history/tasks writes first; fingerprint conflicts fail closed. Do not edit the journal manually.
 - `handoff.md` requires timezone-aware ISO-8601 `Updated` and `Reverify after` fields. Expired or dependency-stale state must be re-verified.
 
 ## Hook architecture and parity
@@ -97,9 +97,9 @@ Codex, Claude Code, GitHub Copilot, Grok Build, and Antigravity CLI must preserv
 - PostTool: inject bounded context, targeted restore/compaction guidance, and risk-aware checkpoint reminders. Read-only exploration and plan maintenance have zero semantic risk; likely evidence and operational mutations raise risk. Count unknown activity separately: it cannot trigger the early risk threshold, but prolonged unknown-only activity gets a conditional checkpoint review. Keep execution gating conservative and migrate older mixed-risk caches under the shared lock.
 - Stop: continue actionable/invalid work until every phase is settled and finalization succeeds; five repeats without a plan change end the turn with the plan unfinished and resumable.
 - Failures: a crash in a policy gives no decision and one line in `hook-failures.log`; only a session that holds a plan is blocked when ownership cannot be checked.
-- Telemetry: log provider plus hashed task/session scope, injection sizes, semantic class/risk, and Stop continuations; never log raw session ids or raw hook input previews.
+- Telemetry: log provider plus hashed task/session scope, injection sizes, semantic class/risk, and Stop continuations; never log raw session ids, task names, paths, injected context or raw hook input previews.
 
-Keep the Codex, Claude Code, and Copilot `common.sh` compatibility bridges byte-identical. Grok's `common.sh` may contain only Grok envelope/session normalization, and `agy_adapter.py` only agy envelope/session normalization and context delivery. Provider event scripts must remain thin launch shims into the canonical cores; provider-only code may translate event arguments, session identity, or output envelopes, but must not redefine planning policy. Keep semantic-delta policy single-sourced in `hook_post_tool.py` and Stop policy single-sourced in `hook_stop.py`.
+Keep the Codex, Claude Code, and Copilot `common.sh` compatibility bridges byte-identical. `grok_adapter.py` may contain only Grok envelope/session normalization, and `agy_adapter.py` only agy envelope/session normalization and context delivery. Provider event scripts must remain thin launch shims into the canonical cores; provider-only code may translate event arguments, session identity, or output envelopes, but must not redefine planning policy. Keep semantic-delta policy single-sourced in `hook_post_tool.py` and Stop policy single-sourced in `hook_stop.py`.
 
 Treat the hook design as an Abstract Core + Provider Adapter architecture. These roles are language-independent. The core is Python, run in one process per hook event; the `.sh` entrypoints only launch it.
 
@@ -118,7 +118,7 @@ Port shared hook code to Python when shell complexity creates a meaningful maint
 - Remove superseded Bash policy once parity passes; never leave Bash and Python as two authoritative implementations of the same behavior.
 - Preserve stable hook paths or update installers/configuration atomically when a path must change.
 
-The core entry is `hook_lifecycle.lifecycle(event, provider, arguments, raw)` (prompts: `hook_prompt.py`); adapters are launch shims, or a module such as `agy_adapter.py` with `from_provider_input` and `to_provider_output` when the envelope needs converting.
+The core entry is `hook_lifecycle.lifecycle(event, provider, arguments, raw)` (prompts: `hook_prompt.py`); adapters are launch shims, or a module such as `agy_adapter.py` or `grok_adapter.py` when the envelope needs converting.
 
 ## Repository installation
 
@@ -146,7 +146,7 @@ Before handing off a behavioral change, run the applicable checks, including:
 make test
 make behavioral-eval
 python3 <skill-creator-dir>/scripts/quick_validate.py skills/plan-files
-python3 -m py_compile skills/plan-files/scripts/*.py .agy/hooks/plan-files/scripts/*.py
+python3 -m py_compile skills/plan-files/scripts/*.py .agy/hooks/plan-files/scripts/*.py .grok/hooks/plan-files/scripts/*.py
 bash -n skills/plan-files/scripts/*.sh \
   .codex/hooks/plan-files/scripts/*.sh \
   .claude/hooks/plan-files/scripts/*.sh \

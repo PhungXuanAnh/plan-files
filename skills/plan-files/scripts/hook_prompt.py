@@ -27,6 +27,9 @@ def prompt_candidate(provider: str, bind_tool: str, raw: str) -> str:
     session = state("session-id", stdin=raw).output
     if not session:
         return ""
+    # An agent started from another agent's shell inherits that agent's session variables too.
+    os.environ["PWF_SESSION_ADAPTER"] = provider
+    os.environ["PWF_SESSION_ID"] = session
     # A Codex subagent's task arrives as a prompt under its parent's session id.
     if classify("subagent-call", stdin=raw).ok:
         return ""
@@ -54,7 +57,7 @@ def prompt_candidate(provider: str, bind_tool: str, raw: str) -> str:
 def logged_candidate(provider: str, bind_tool: str, raw: str) -> str:
     """Candidate context for an adapter; a routing failure is logged and never stops the prompt."""
     log = LockedLog("user-prompt-submit.log")
-    log(f"event=UserPromptSubmit provider={provider} root={shell_cwd()} input_bytes={len(raw.rstrip(chr(10)))}")
+    log(f"event=UserPromptSubmit provider={provider} input_bytes={len(raw.rstrip(chr(10)))}")
     try:
         context = prompt_candidate(provider, bind_tool, raw)
     except Exception as error:  # noqa: BLE001 - see "Failure policy" in references/routing-and-hooks.md

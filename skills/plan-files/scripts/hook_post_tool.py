@@ -178,15 +178,13 @@ class PostToolPolicy:
 
         log = LockedLog("post-tool-use.log")
         log("=== post-tool-use ===")
-        log(f"scope provider={self.provider} task={os.path.basename(plan_dir)} session={privacy_key(f'{self.provider}:{session}')}")
+        log(f"scope provider={self.provider} task={privacy_key(os.path.basename(plan_dir))} session={privacy_key(f'{self.provider}:{session}')}")
         log(f"tool class={tool_class} semantic_weight={weight}")
-        log(f"cwd: {os.getcwd()}")
-        log(f"plan source: {self.provider} session lease -> {plan_dir} -> {plan}")
         log(f"stdin bytes={len(self.raw.rstrip(chr(10)))}")
         if not os.path.isfile(plan):
-            log(f"{plan or 'plan.md'}: ABSENT -> emitting {{}} (no-op, zero pollution)")
+            log("plan: ABSENT -> emitting {} (no-op, zero pollution)")
             return "{}\n"
-        log(f"{plan}: present ({os.path.getsize(plan)} bytes)")
+        log(f"plan: present ({os.path.getsize(plan)} bytes)")
 
         plan_view = checks.read_plan(plan)
         counts = checks.PhaseCounts(plan_view)
@@ -212,7 +210,8 @@ class PostToolPolicy:
                 stop_risk = ACTIONABLE_STOP_RISK
         finalize = ""
         if counts.total > 0 and counts.settled >= counts.total and not integrity:
-            if plan_view.contracted:
+            # Finalization repeats the restore issues, so it is worth its own line only without them.
+            if plan_view.contracted and not restore:
                 issue = plan_state("assert-finalizable", plan, "--project-root", os.getcwd()).output
                 if issue != "FINALIZABLE":
                     finalize = (f"[plan-files] FINALIZATION ACTION REQUIRED ({issue}). Verify the settled plan with: "
@@ -315,10 +314,6 @@ class PostToolPolicy:
         else:
             text = nudge
         log(f"injection emitted=true chars={len(text)} bytes={len(text.encode())} full={str(inject_full).lower()} stale={str(stale).lower()} reason=nudge tool_class={tool_class} risk={risk}")
-        log(f"additionalContext: {len(text)} chars")
-        log("--- additionalContext begin ---")
-        log.raw(text + "\n")
-        log("--- additionalContext end ---")
         output = context_output("PostToolUse", text)
         log(f"stdout: {len(output)} chars")
         return output + "\n"

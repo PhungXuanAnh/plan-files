@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 from feedback_transport import contains_path, render, valid_file
@@ -12,6 +13,7 @@ from hook_runtime import (LockedLog, bind_command, classify, doc_path, enter_pro
                           plan_file, planning_disabled, privacy_key, script_path, shell_quote, state)
 
 ALLOW = "{}"
+LOGGED_TASK = re.compile(r"\b(plan|candidate|owned|target)=(\S+)")
 
 
 def tool_command(payload: object) -> str:
@@ -59,6 +61,7 @@ class PreToolGate:
         message = message.split(" command=", 1)[0]
         if self.session:
             message = message.replace(f"session={self.session}", f"session={privacy_key(f'{self.provider}:{self.session}')}")
+        message = LOGGED_TASK.sub(lambda field: f"{field[1]}={privacy_key(field[2])}", message)
         if self.log_file is not None:
             self.log_file(f"provider={self.provider} {message}")
 
@@ -214,8 +217,11 @@ class PreToolGate:
         claim = state("claim", self.provider, self.session, target, *self.claim_options)
         self.plan_dir = claim.output
         if not claim.ok or not self.plan_dir:
-            scope = self.state_output("pending-candidate", self.provider, self.session) or "another task or concurrent claim"
-            self.log(f"session={self.session} target={target} current={scope} decision=block-plan-claim tool={self.name} status={claim.returncode}")
+            candidate = self.state_output("pending-candidate", self.provider, self.session)
+            if candidate == target:
+                return self.block_until_routed(candidate)
+            scope = candidate or "another task or concurrent claim"
+            self.log(f"session={self.session} target={target} decision=block-plan-claim tool={self.name} status={claim.returncode}")
             return self.block(f"[plan-files] PLAN MUTATION BLOCKED. The call targets '{target}', but this session is pending for {scope}. Resolve that ownership first; the hook will not overwrite it.")
         self.log(f"session={self.session} plan={target} decision=auto-claim-plan-mutation tool={self.name}")
         if not self.explain and self.event:
@@ -255,17 +261,20 @@ class PreToolGate:
         if verb in {"bind", "reclaim", "release"}:
             self.log(f"session={self.session} candidate={candidate} decision=allow-routing-{verb} tool={self.name}")
             return ALLOW
+        # The call named the adapter, so it was a routing attempt the recognizer refused.
+        if not verb and (self.bind_name in self.command or self.bind_global_name in self.command):
+            return self.block_until_routed(candidate, "[plan-files] ROUTING COMMAND NOT RECOGNIZED: copy the command for your class below exactly as printed and run it as its own call (literal absolute paths, no shell variables or substitutions; only read-only commands may follow it, so run helpers and scripts in the next call).\n")
+        return self.block_until_routed(candidate)
+
+    def block_until_routed(self, candidate: str, preface: str = "") -> str:
+        """Refuse the call and name the routing command for each way this prompt can relate to the candidate."""
         reason = state("candidate-context", candidate, self.bind_tool).output
         if not reason:
             reason = (f"[plan-files] OWNERSHIP ACTION REQUIRED (not a permission failure and not an external blocker). Candidate '{candidate}' is pending for this prompt. Do not stop or report that the environment is blocked. Resolve ownership now by running exactly one action: SAME task -> {self.bind_line('bind', candidate)} OR DIFFERENT task -> {self.bind_line('release', candidate)}. After bind/release succeeds, retry the original tool call.")
-        # The call named the adapter, so it was a routing attempt the recognizer refused.
-        if not verb and (self.bind_name in self.command or self.bind_global_name in self.command):
-            reason = ("[plan-files] ROUTING COMMAND NOT RECOGNIZED: copy the command for your class below exactly as printed and run it as its own call (literal absolute paths, no shell variables or substitutions; only read-only commands may follow it, so run helpers and scripts in the next call).\n"
-                      + reason)
         self.log(f"session={self.session} candidate={candidate} decision=block-ownership tool={self.name} command={self.command[:180]}")
         if not self.explain:
             self.mark("routing-required")
-        return self.block(reason)
+        return self.block(preface + reason)
 
     def allowed_hint(self) -> str:
         refusal = self.classify_output("maintenance-refusal", self.plan_dir)

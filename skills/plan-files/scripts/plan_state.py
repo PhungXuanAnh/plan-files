@@ -25,7 +25,9 @@ MISSING_REASON_ISSUES = {"blocked": "BLOCKED_NO_REASON", "deferred": "DEFERRED_N
 SETTLED = {"complete", "blocked", "deferred"}
 PLACEHOLDER_EVIDENCE = {"", "pending", "none", "n/a", "todo", "tbd"}
 PLACEHOLDER_TEXT = {"", "-", "pending", "todo", "tbd", "n/a", "na", "unknown"}
+STATUS_ISSUES = ("BLOCKED_NO_REASON", "DEFERRED_NO_REASON", "PHASE_STATUS_INVALID")
 PROFILE_RE = re.compile(r"\*\*Profile:\*\*\s*([ABC])")
+PROFILE_LINE = re.compile(r"\*\*Profile:\*\*\s*(A|B|C)\s*$")
 TASK_OUTPUT_RE = re.compile(r"^- Task\s*[—–-]\s*\S", re.IGNORECASE)
 URL_RE = re.compile(r"https?://\S")
 
@@ -543,6 +545,10 @@ def parse_plan(path: Path) -> PlanState:
             )
         )
 
+    phase_numbers = [phase.num for phase in phases]
+    if len(phase_numbers) != len(set(phase_numbers)):
+        issues.append("PHASE_NUMBER_DUPLICATE")
+
     seen: set[str] = set()
     for phase in phases:
         for item in phase.items:
@@ -581,6 +587,92 @@ def parse_plan(path: Path) -> PlanState:
         phases=phases,
         issues=list(dict.fromkeys(issues)),
     )
+
+
+def section_body(lines: list[str], heading: str) -> list[str]:
+    """Non-blank lines of the first `## <heading>` section, up to the next `## ` heading."""
+    body = []
+    capturing = False
+    for line in lines:
+        if line.rstrip() == f"## {heading}":
+            capturing = True
+            continue
+        if capturing and line.startswith("## "):
+            break
+        if capturing and line.strip():
+            body.append(line)
+    return body
+
+
+def layout_valid(visible: list[str]) -> bool:
+    """One Current Phase, then one Phases section that holds every phase heading."""
+    headings = [line.rstrip() for line in visible if line.startswith("## ")]
+    if headings.count("## Current Phase") != 1 or headings.count("## Phases") != 1:
+        return False
+    if headings.index("## Current Phase") > headings.index("## Phases"):
+        return False
+    inside = [line for line in section_body(visible, "Phases") if line.startswith("### Phase")]
+    everywhere = [line for line in visible if line.startswith("### Phase")]
+    return len(inside) == len(everywhere)
+
+
+def current_phase_valid(state: PlanState, visible: list[str]) -> bool:
+    """Current Phase names an existing phase; it may be empty only while no phase has started."""
+    if state.current_phase is not None:
+        return state.phase(state.current_phase) is not None
+    if section_body(visible, "Current Phase"):
+        return False
+    return all(phase.status in {"", "pending"} for phase in state.phases)
+
+
+def profile_issue(visible: list[str]) -> str:
+    headings = [line for line in visible if line.rstrip() == "## Workflow Profile"]
+    if len(headings) != 1:
+        return "PROFILE_MISSING"
+    for line in section_body(visible, "Workflow Profile"):
+        if "**Profile:**" in line:
+            return "" if PROFILE_LINE.search(line) else "PROFILE_UNFILLED"
+    return "PROFILE_UNFILLED"
+
+
+def format_issues(state: PlanState | None) -> list[str]:
+    """Every structural, status and profile issue code of a plan, in reporting order."""
+    if state is None:
+        return ["PLAN_UNREADABLE"]
+    visible = visible_lines(state.lines)
+    issues: list[str] = []
+    if "PHASE_HEADING_INVALID" in state.issues:
+        issues.append("PHASE_HEADING_INVALID")
+    if not layout_valid(visible):
+        issues.append("SECTION_LAYOUT_INVALID")
+    else:
+        if not current_phase_valid(state, visible):
+            issues.append("CURRENT_PHASE_INVALID")
+        if not state.phases:
+            issues.append("NO_PHASES")
+    for code in STATUS_ISSUES:
+        if code in state.issues:
+            issues.append(code)
+    profile = profile_issue(visible)
+    if profile:
+        issues.append(profile)
+    # Later parser issues are often consequences of the first one.
+    if state.issues and state.issues[0] not in issues:
+        issues.append(state.issues[0])
+    return issues
+
+
+def non_phase_work(visible: list[str]) -> str:
+    """The first non-phase `### ` heading whose body holds unchecked work."""
+    heading = ""
+    for line in visible:
+        if line.startswith("## ") or re.match(r"### Phase\s+\d", line):
+            heading = ""
+        elif line.startswith("### "):
+            heading = line.removeprefix("### ").strip()
+        elif heading and line.startswith("- [ ]"):
+            return heading
+    return ""
 
 
 def progress_fingerprint(state: PlanState) -> str:
@@ -711,7 +803,7 @@ def restore_payload(plan: Path) -> dict[str, object]:
     resume = _section_or_empty(plan, "Resume Checkpoint")
     next_action = _field_value(resume, "Next action")
     next_action_ok = not _placeholder(next_action, allow_none=not state.active_item)
-    if state.active_item and state.active_item.lower() not in next_action.lower():
+    if state.active_item and not re.search(rf"\b{re.escape(state.active_item)}\b", next_action, re.IGNORECASE):
         next_action_ok = False
     record(
         "next_action",
@@ -827,7 +919,7 @@ def restore_payload(plan: Path) -> dict[str, object]:
     }
 
 
-def _overview_dump(payload: dict[str, object]) -> str:
+def overview_json(payload: dict[str, object]) -> str:
     # _compact_meta is an internal degradation flag, never part of the schema.
     visible = {key: value for key, value in payload.items() if key != "_compact_meta"}
     return json.dumps(visible, ensure_ascii=False, separators=(",", ":"))
@@ -875,13 +967,13 @@ def _render_overview(
 ) -> str:
     payload["view_meta"] = _overview_metadata(payload, sections, total_max_chars)
     for _ in range(4):
-        rendered = _overview_dump(payload)
+        rendered = overview_json(payload)
         meta = payload["view_meta"]
         assert isinstance(meta, dict)
         if meta["serialized_chars"] == len(rendered):
             return rendered
         meta["serialized_chars"] = len(rendered)
-    return _overview_dump(payload)
+    return overview_json(payload)
 
 
 def overview_payload(plan: Path, max_chars: int, total_max_chars: int = DEFAULT_OVERVIEW_CHARS) -> dict[str, object]:
@@ -1095,18 +1187,26 @@ def item_payload(plan: Path, item_id: str, max_chars: int) -> dict[str, object]:
     )
 
 
-# One line of self-sufficient prose per code that can appear in state.issues /
-# finalizability_issues() — so an assert-finalizable/checkpoint caller never
-# has to read this file to learn what a bare code means. Codes computed only
-# by the hook checks (SECTION_LAYOUT_INVALID, CURRENT_PHASE_INVALID, NO_PHASES,
-# PROFILE_MISSING, PROFILE_UNFILLED, PLAN_UNREADABLE) never reach this Python
-# path and are not listed here; see hook_plan_checks.py's format_message.
+# One line of self-sufficient prose per code that can appear in state.issues or
+# finalizability_issues(), so a caller never has to read this file to learn what
+# a bare code means. RESTORE_*, HANDOFF_* and EXTERNAL_* codes explain themselves
+# through the repair text of restore_payload().
 ISSUE_EXPLANATIONS: dict[str, str] = {
     "PLAN_FILENAME_CONFLICT": (
         "plan.md and tasks.md both exist in one task; preserve and reconcile "
         "both into a single authoritative plan before continuing"
     ),
     "PHASE_HEADING_INVALID": 'use "### Phase N: Title" and a separate "- **Status:**" body line',
+    "PHASE_NUMBER_DUPLICATE": "two phases have the same number; renumber one of them together with its item IDs",
+    "SECTION_LAYOUT_INVALID": (
+        'include exactly one "## Current Phase" followed later by exactly one "## Phases", '
+        "with every phase heading inside the Phases section"
+    ),
+    "CURRENT_PHASE_INVALID": '"## Current Phase" must name an existing phase as "Phase N" once any phase has started',
+    "NO_PHASES": 'the plan has no "### Phase N: Title" heading under "## Phases"',
+    "PROFILE_MISSING": 'add exactly one "## Workflow Profile" section with "**Profile:** A", B or C',
+    "PROFILE_UNFILLED": 'set "**Profile:**" under "## Workflow Profile" to exactly one of A, B or C',
+    "WORK_OUTSIDE_PHASES": 'unchecked work sits under a "### " heading that is not "### Phase N: Title"',
     "PHASE_STATUS_INVALID": (
         "a phase does not have exactly one recognized status line; write it unindented as "
         '"- **Status:** pending", in_progress, complete, blocked (reason) or deferred (reason), with nothing after it'
@@ -1166,7 +1266,11 @@ def explain_issue(code: str, project_root: Path | None = None,
 
 def explain_issues(codes: Iterable[str], project_root: Path | None = None,
                    plan: Path | None = None) -> str:
-    return "; ".join(explain_issue(code, project_root, plan) for code in codes)
+    repairs: dict[str, str] = {}
+    if plan is not None:
+        for issue in restore_payload(plan)["issues"]:
+            repairs[issue["code"]] = f"{issue['code']} ({issue['source']} ## {issue['heading']}: {issue['repair']})"
+    return "; ".join(repairs.get(code) or explain_issue(code, project_root, plan) for code in codes)
 
 
 def is_parked(state: PlanState) -> bool:
@@ -1210,7 +1314,10 @@ def output_issues(state: PlanState) -> list[str]:
 
 
 def finalizability_issues(state: PlanState, project_root: Path | None = None) -> list[str]:
-    issues = list(state.issues)
+    """Every reason a session may not close this plan, shared by the helpers, Stop and lease release."""
+    issues = [*state.issues, *format_issues(state)]
+    if non_phase_work(visible_lines(state.lines)):
+        issues.append("WORK_OUTSIDE_PHASES")
     if not state.phases or any(phase.status not in SETTLED for phase in state.phases):
         issues.append("PHASES_ACTIONABLE")
     if any(phase.status == "complete" and any(not item.checked for item in phase.items) for phase in state.phases):
@@ -1218,6 +1325,9 @@ def finalizability_issues(state: PlanState, project_root: Path | None = None) ->
     if state.active_item:
         issues.append("ACTIVE_ITEM_INVALID")
     issues.extend(output_issues(state))
+    # Evidence may expire while a plan waits on blocked or deferred work; resuming it checks again.
+    if not state.issues and all(phase.status == "complete" for phase in state.phases):
+        issues.extend(issue["code"] for issue in restore_payload(state.path)["issues"])
     return list(dict.fromkeys(issues))
 
 
@@ -1319,17 +1429,16 @@ def main(argv: Iterable[str] | None = None) -> int:
             print(budget_warning(args.plan), end="")
             return 0
         if args.command in {"overview", "resume-pack"}:
-            from session_state import identity, store_for_plan
-            store = store_for_plan(args.plan)
-            owned_location = (store.plans / args.plan.parent.name).resolve() == args.plan.parent.resolve()
-            before = store.snapshot(args.plan.parent.name) if owned_location else ""
+            from session_state import identity, workspace_store
+            store = workspace_store(args.plan)
+            before = store.snapshot(args.plan.parent.name) if store else ""
             payload = overview_payload(args.plan, args.max_chars, args.total_max_chars)
             who = identity()
             if who and before and store.accepts_state():
                 with store.lock():
                     if before == store.snapshot(args.plan.parent.name):
                         store.remember_read(store.route(*who), args.plan.parent.name)
-            print(_overview_dump(payload))
+            print(overview_json(payload))
             return 0
         if args.command == "phase":
             print(json.dumps(phase_payload(args.plan, args.number, args.max_chars), separators=(",", ":")))

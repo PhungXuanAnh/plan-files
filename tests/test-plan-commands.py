@@ -493,6 +493,52 @@ Phase 1
         self.edit("reopen", "--title", "Next", "--decision", "| D2 | Continue | User request | 2026-10-05 |",
                   "--item", "Next result")
 
+    def test_checkpoint_finishes_an_interrupted_archive_first(self):
+        self.edit("reopen", "--title", "Next", "--decision", "| D2 | Continue | User request | 2026-10-05 |",
+                  "--item", "Next result")
+        with patch.dict(os.environ, {"PWF_PLAN_EDIT_FAIL_AFTER": "history"}):
+            self.edit("archive-phase", "1", "--expected-history-fingerprint", "missing", check=False)
+        self.assertTrue((self.plan / ".plan-edit-transaction.json").exists())
+        self.call("plan_checkpoint.py", "progress", "P3.1", "--evidence", "Half done")
+        self.assertFalse((self.plan / ".plan-edit-transaction.json").exists())
+        state = parse_plan(self.tasks)
+        self.assertIsNone(state.phase(1))
+        self.assertEqual(state.item("P3.1").evidence, "Half done")
+
+    def test_closing_a_complete_plan_needs_current_restore_state(self):
+        text = self.tasks.read_text()
+        deferred = text[text.index("### Phase 2"):text.index("## Verification")]
+        self.tasks.write_text(text.replace(deferred, ""))
+        findings = self.plan / "findings.md"
+        summary = findings.read_text()
+        findings.unlink()
+        finish = ("plan_checkpoint.py", "deactivate-pointer", "--project-root", self.project)
+        self.assertIn("RESTORE_FINDINGS_MISSING", self.call(*finish, check=False).stdout)
+        store = SessionStore(self.project)
+        self.assertTrue(store.resolve("codex", "commands"))
+        findings.write_text(summary)
+        self.call(*finish)
+        self.assertEqual(store.resolve("codex", "commands"), "")
+
+    def test_restore_check_matches_exact_items_and_unique_phases(self):
+        text = self.tasks.read_text()
+        self.tasks.write_text(text.replace("### Phase 2:", "### Phase 1:").replace("[P2.1]", "[P1.2]"))
+        self.assertIn("PHASE_NUMBER_DUPLICATE", parse_plan(self.tasks).issues)
+        self.tasks.write_text(text.replace("Phase 1\n## Active Item\n", "Phase 2\n## Active Item\nP2.1\n")
+                              .replace("deferred (user assigned this to another owner)", "in_progress")
+                              .replace("Wait for authorization for further work.", "Complete P2.10: other work"))
+        self.assertIn("RESTORE_NEXT_ACTION_MISSING", [issue["code"] for issue in restore_payload(self.tasks)["issues"]])
+
+    def test_bind_prints_the_bounded_overview(self):
+        goal = "Xác minh kết quả đã yêu cầu trên môi trường thử nghiệm. "
+        self.tasks.write_text(self.tasks.read_text().replace("Verify the requested result.", goal * 40)
+                              .replace("- Verify the local observable result.", "- " + goal * 40))
+        store = SessionStore(self.project)
+        store.pending("codex", "commands")
+        view = store.bind("codex", "commands", "work").splitlines()[2]
+        self.assertEqual(json.loads(view)["view_meta"]["serialized_chars"], len(view))
+        self.assertLessEqual(len(view), 4096)
+
     def test_active_decision_consolidation_is_explicit_and_recoverable(self):
         decisions = self.plan / "decisions.md"
         original = "| D2 | " + "retain requirement; " * 800 + " | User request | 2026-10-05 |"

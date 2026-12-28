@@ -8,6 +8,7 @@ import sys
 PLAN_FILENAME = "plan.md"
 LEGACY_PLAN_FILENAME = "tasks.md"
 PLAN_FILENAMES = (PLAN_FILENAME, LEGACY_PLAN_FILENAME)
+ARCHIVE_JOURNAL = ".plan-edit-transaction.json"
 
 
 def resolve_plan_file(directory: Path) -> Path:

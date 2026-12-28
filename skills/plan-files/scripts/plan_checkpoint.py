@@ -424,6 +424,11 @@ def main(argv: Iterable[str] | None = None) -> int:
                     # The receipt can be this very call. The plan is final; Stop
                     # releases the session once the turn's tools are collected.
                     payload["session_finish"] = "at_stop: end this reply; Stop finishes the session"
+                except SessionError as error:
+                    if args.command != "complete":
+                        raise
+                    raise SessionError(f"{args.item} is recorded as complete, but this session still owns the plan: "
+                                       f"{error}. Repair that, then run deactivate-pointer") from error
     except (CheckpointError, SessionError, OSError) as error:
         print(json.dumps({"ok": False, "error": str(error)}, separators=(",", ":")))
         return 2

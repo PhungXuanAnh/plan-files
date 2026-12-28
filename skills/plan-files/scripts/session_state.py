@@ -26,7 +26,7 @@ import time
 from feedback_transport import feedback_path, valid_file
 from global_commands import bind_command, helper_command
 from machine_state import sessions_dir
-from plan_paths import PLAN_FILENAMES, conflicting_plan_files, resolve_plan_file
+from plan_paths import ARCHIVE_JOURNAL, conflicting_plan_files, resolve_plan_file
 
 SCRIPTS = Path(__file__).resolve().parent
 RECORD_LIFETIME_DAYS = 90
@@ -368,8 +368,8 @@ class SessionStore:
     def current_view(self, task: str) -> str:
         # Acquiring authority always returns the bounded state it authorizes.
         # Invalid plans still need to be readable and repairable.
-        from plan_state import overview_payload
-        return json.dumps(overview_payload(resolve_plan_file(self.task_path(task)), 800, 4096), separators=(",", ":"))
+        from plan_state import overview_json, overview_payload
+        return overview_json(overview_payload(resolve_plan_file(self.task_path(task)), 800, 4096))
 
     def recover_dead(self, task: str) -> None:
         """Only a verified dead local runtime with no unfinished tools is reclaimable."""
@@ -482,8 +482,8 @@ class SessionStore:
                 current = row.get("task") or row.get("candidate")
                 if current and current != task:
                     raise SessionError(f"planning lease conflicts with task: {current}")
-                if row.get("status") == "pending" and row.get("task"):
-                    raise SessionError("owned task requires explicit bind on the new prompt")
+                if row.get("status") == "pending" and current:
+                    raise SessionError("this prompt has not been routed; bind the task before changing its plan")
             if not preview:
                 self.recover_dead(task)
             self.exclusive(file, task)
@@ -583,7 +583,7 @@ class SessionStore:
                     raise SessionError("plan changed before finalization; restore its current state")
                 issues = finalizability_issues(state)
                 if issues:
-                    raise SessionError("plan is not finalizable: " + explain_issues(issues))
+                    raise SessionError("plan is not finalizable: " + explain_issues(issues, plan=state.path))
             if current != task:
                 raise SessionError(f"session is not associated with task: {task}")
             if verb in {"release", "clarify"} and row.get("status") == "inactive":
@@ -688,25 +688,43 @@ def authorize_edit(plan: Path, command: str, file: str = "", dry_run: bool = Fal
             raise SessionError("discussion does not authorize execution edits; bind with --reason")
 
 
-def store_for_plan(plan: Path) -> SessionStore:
-    """Use a declared workspace only when this plan actually belongs to it."""
-    hint = os.environ.get("PWF_PROJECT_ROOT")
-    if hint:
-        store = SessionStore(project_root(Path(hint)))
-        if plan.name in PLAN_FILENAMES and (store.plans / plan.parent.name / plan.name).resolve() == plan.resolve():
+def workspace_store(plan: Path) -> SessionStore | None:
+    """The workspace whose tmp/plan-files holds this plan, also when its tmp links to storage elsewhere."""
+    directory = plan.absolute().parent
+    starts = [directory.parent.parent.parent, Path.cwd(), directory]
+    declared = os.environ.get("PWF_PROJECT_ROOT")
+    if declared:
+        starts.insert(0, Path(declared))
+    for start in starts:
+        store = SessionStore(project_root(start))
+        held = store.plans / directory.name
+        # A bind mount gives one directory two physical paths, so compare the directories themselves.
+        if held.is_dir() and directory.is_dir() and held.samefile(directory):
             return store
-    return SessionStore(project_root(plan.parent))
+    return None
+
+
+def store_for_plan(plan: Path) -> SessionStore:
+    """The session records that decide who may write this plan."""
+    store = workspace_store(plan)
+    if store:
+        return store
+    directory = plan.absolute().parent
+    if directory.parent.name == "plan-files":
+        raise SessionError(f"cannot tell which workspace owns {plan}; run this from the workspace root whose "
+                           "tmp/plan-files holds that task, or set PWF_PROJECT_ROOT to it")
+    return SessionStore(project_root(directory))
 
 
 @contextmanager
 def plan_transaction(plan: Path):
     """Lock and authorize a complete read/modify/write, including direct callers."""
-    plan = plan.resolve()
     held = _transactions.get()
-    if plan in held:
+    if plan.resolve() in held:
         yield
         return
     store = store_for_plan(plan)
+    plan = plan.resolve()
     who = identity()
     file = store.route(*who) if who else None
     before = store.read(file) if file else {}
@@ -753,6 +771,13 @@ def guarded(operation):
                 store = store_for_plan(Path(plan))
                 if store.read(store.route(*who)).get("status") == "discussing":
                     raise SessionError("discussion does not authorize execution checkpoints; bind with --reason")
+            # Recovery compares the plan with the state the archive left, so it runs before this write.
+            if (Path(plan).parent / ARCHIVE_JOURNAL).is_file():
+                from plan_edit import EditError, recover_transaction
+                try:
+                    recover_transaction(Path(plan))
+                except EditError as error:
+                    raise SessionError(str(error)) from error
             return operation(plan, *args, **kwargs)
     return wrapped
 

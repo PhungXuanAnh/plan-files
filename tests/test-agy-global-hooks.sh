@@ -60,10 +60,11 @@ EOF
 }
 
 # agy runs hooks from the hooks.json folder, not the project, and exports the conversation id.
+# CODEX_THREAD_ID stands for an agy started from a Codex shell, whose session must not be mistaken for agy's.
 hook() {
     local event=$1 session=$2 payload=$3
     (cd "$TEST_DIR" && printf '%s' "$payload" \
-        | ANTIGRAVITY_CONVERSATION_ID="$session" python3 "$AGY_SCRIPTS/agy_adapter.py" "$event")
+        | CODEX_THREAD_ID=outer ANTIGRAVITY_CONVERSATION_ID="$session" python3 "$AGY_SCRIPTS/agy_adapter.py" "$event")
 }
 invocation() {
     hook PreInvocation "$1" "{\"conversationId\":\"$1\",\"cwd\":\"$PROJECT\",\"invocationNum\":$2,\"lastUserInput\":\"continue\"}"

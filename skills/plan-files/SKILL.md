@@ -139,12 +139,12 @@ Stop only when every phase is complete or validly blocked/deferred:
 
 ```bash
 python3 <skill-dir>/scripts/plan_checkpoint.py complete <last-id> --evidence "..." --deactivate-pointer
-python3 <skill-dir>/scripts/plan_state.py restore-check <task-dir>/plan.md
 python3 <skill-dir>/scripts/plan_checkpoint.py --plan <task-dir>/plan.md assert-finalizable --project-root <project-root>
 ```
 
-`session_finish: at_stop` in the output means done: end the reply. When a check names an issue, fix
-it and rerun ([finalization](references/work-loop-and-maintenance.md#finalization)). Stop-hook
+`session_finish: at_stop` in the output means done: end the reply. When a command names
+an issue, the item is recorded but the plan is not closed: fix it, then run `plan_checkpoint.py
+deactivate-pointer` ([finalization](references/work-loop-and-maintenance.md#finalization)). Stop-hook
 feedback means continue or repair, never stop; after five repeats without a plan change the turn ends
 unfinished, so make the `LAST ATTEMPT` reply say what is unfinished and why. To pause with
 blocked/deferred work, use `plan_edit.py pause` then `plan_checkpoint.py park --reason ...`

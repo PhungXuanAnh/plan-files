@@ -80,6 +80,7 @@ Use P ids for work and V ids for phase acceptance:
 - **Status:** in_progress
 ```
 
+- Phase numbers are unique; two headings with the same number are `PHASE_NUMBER_DUPLICATE`.
 - IDs are globally unique, match their containing phase number, and are never reused.
 - Every phase checkbox, including completed work, has exactly one indented Evidence line.
 - Outcomes are falsifiable observable states, not broad activities.
@@ -123,4 +124,4 @@ Timezone-aware ISO-8601 timestamps and a positive window are required. Expired e
 
 ## Settlement
 
-An explicit discussion/clarification lease may yield without claiming completion; text-only pending turns may also yield before attempted work requires routing. During execution, Stop blocks malformed or actionable plans. Finalization requires every phase settled, no Active Item, truthful status/evidence, and current restore/freshness checks. When a plan has `## Outputs` and every phase is complete, Profile A also needs a Task output with an `http(s)://` URL (`OUTPUT_PR_MISSING`) and Profile C a Task output (`OUTPUT_DELIVERABLE_MISSING`). Profile B, blocked/deferred pauses, and plans without the section are not checked. Fully complete work releases its own session lease; blocked/deferred work may be explicitly parked and retains its resume association after Stop releases execution. Workspace marker contents never determine finalizability.
+An explicit discussion/clarification lease may yield without claiming completion; text-only pending turns may also yield before attempted work requires routing. During execution, Stop blocks malformed or actionable plans. Finalization requires every phase settled, no Active Item, valid structure and profile, no unchecked work outside phases, and truthful status/evidence. When every phase is complete it also requires a passing `restore-check`: findings, decisions, and current handoff/external evidence. A blocked/deferred pause skips that part because resuming checks it again. When a plan has `## Outputs` and every phase is complete, Profile A also needs a Task output with an `http(s)://` URL (`OUTPUT_PR_MISSING`) and Profile C a Task output (`OUTPUT_DELIVERABLE_MISSING`). Profile B, blocked/deferred pauses, and plans without the section are not checked. Fully complete work releases its own session lease; blocked/deferred work may be explicitly parked and retains its resume association after Stop releases execution. Workspace marker contents never determine finalizability.

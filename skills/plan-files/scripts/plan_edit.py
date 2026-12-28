@@ -16,7 +16,7 @@ from typing import Iterable
 
 import plan_checkpoint
 from global_commands import helper_command
-from plan_paths import PLAN_FILENAME, PLAN_FILENAMES, resolve_plan_file
+from plan_paths import ARCHIVE_JOURNAL, PLAN_FILENAME, PLAN_FILENAMES, resolve_plan_file
 from session_state import authorize_edit, plan_transaction
 from plan_state import (
     CURRENT_PHASE_BYTE_LIMIT,
@@ -38,7 +38,6 @@ from plan_state import (
 )
 
 PHASE_HIGH_WATER_RE = re.compile(r"<!-- Phase ID high-water:\s*(\d+) -->")
-TRANSACTION_FILE = ".plan-edit-transaction.json"
 TRANSACTION_MAX_BYTES = 64 * 1024
 
 
@@ -77,7 +76,7 @@ def _plan_lock(plan: Path):
 
 
 def _transaction_path(plan: Path) -> Path:
-    return plan.parent / TRANSACTION_FILE
+    return plan.parent / ARCHIVE_JOURNAL
 
 
 def _write_transaction(plan: Path, payload: dict[str, object]) -> None:
@@ -102,7 +101,8 @@ def _fault_after(boundary: str) -> None:
         raise EditError(f"injected failure after {boundary}")
 
 
-def _recover_transaction(plan: Path) -> dict[str, object] | None:
+def recover_transaction(plan: Path) -> dict[str, object] | None:
+    """Finish an archive that stopped between history.md and its source file. Caller holds the plan lock."""
     path = _transaction_path(plan)
     if not path.is_file():
         return None
@@ -1984,7 +1984,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         args.plan = resolve_plan_argument(args.plan)
         with _plan_lock(args.plan):
             authorize_edit(args.plan, args.command, getattr(args, "file", ""), args.dry_run)
-            _recover_transaction(args.plan)
+            recover_transaction(args.plan)
             return _main_locked(args)
     except (EditError, OSError, ValueError) as error:
         print(json.dumps({"ok": False, "error": str(error)}, separators=(",", ":")))

@@ -8,23 +8,26 @@ from typing import Any
 PLANNING_COMMAND_MARKER = "plan-files/scripts/"
 
 
+def is_planning_hook(hook: Any) -> bool:
+    if not isinstance(hook, dict):
+        return False
+    command = hook.get("command")
+    return isinstance(command, str) and PLANNING_COMMAND_MARKER in command
+
+
 def is_planning_group(group: Any) -> bool:
     if not isinstance(group, dict):
         return False
     hooks = group.get("hooks")
     if not isinstance(hooks, list):
         return False
-    return any(
-        isinstance(hook, dict)
-        and isinstance(hook.get("command"), str)
-        and PLANNING_COMMAND_MARKER in hook["command"]
-        for hook in hooks
-    )
+    return any(is_planning_hook(hook) for hook in hooks)
 
 
 def merge_event_groups(
     existing: Any, incoming: Any, event: str, source: Path
 ) -> list[Any]:
+    """Put the incoming planning groups where the old ones were; every other hook keeps its group and order."""
     if not isinstance(incoming, list) or not incoming:
         raise ValueError(f"hook sample event '{event}' must be a non-empty array: {source}")
     if not all(is_planning_group(group) for group in incoming):
@@ -36,16 +39,18 @@ def merge_event_groups(
     if not isinstance(existing, list):
         raise ValueError(f"global settings hook event '{event}' is not an array")
 
-    planning_indexes = [
-        index for index, group in enumerate(existing) if is_planning_group(group)
-    ]
-    if not planning_indexes:
-        return copy.deepcopy(existing) + copy.deepcopy(incoming)
-
-    first_planning_index = planning_indexes[0]
-    insertion_index = sum(
-        not is_planning_group(group) for group in existing[:first_planning_index]
-    )
-    result = [group for group in existing if not is_planning_group(group)]
-    result[insertion_index:insertion_index] = copy.deepcopy(incoming)
-    return result
+    merged: list[Any] = []
+    insertion_index = None
+    for group in existing:
+        if not is_planning_group(group):
+            merged.append(copy.deepcopy(group))
+            continue
+        if insertion_index is None:
+            insertion_index = len(merged)
+        other_hooks = [hook for hook in group["hooks"] if not is_planning_hook(hook)]
+        if other_hooks:
+            merged.append({**copy.deepcopy(group), "hooks": copy.deepcopy(other_hooks)})
+    if insertion_index is None:
+        insertion_index = len(merged)
+    merged[insertion_index:insertion_index] = copy.deepcopy(incoming)
+    return merged

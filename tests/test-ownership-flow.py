@@ -226,6 +226,19 @@ P1.1
                     self.run_command(["bash", "-c", bind_other], provider)
                     self.assertEqual(self.state(provider, "resolve", provider, "fixture"), str(other))
 
+    def test_pending_candidate_is_never_claimed_by_editing_its_plan(self):
+        edit = {"file_path": str(self.tasks)}
+        for provider in ADAPTERS:
+            with self.subTest(provider=provider):
+                self.state(provider, "pending", provider, "fixture", "task-a")
+                denied = self.hook(provider, "pre-tool-use.sh", tool="Edit", tool_input=edit)
+                self.assertIn(denied["decision"], {"block", "deny"})
+                self.assertIn(self.action(provider, "bind"), denied["reason"])
+                self.assertEqual(self.state(provider, "route-status", provider, "fixture"), "pending")
+                self.run_command(["bash", "-c", self.action(provider, "bind")], provider)
+                self.assertNotIn(self.hook(provider, "pre-tool-use.sh", tool="Edit", tool_input=edit).get("decision"),
+                                 {"block", "deny"})
+
     def test_hook_explain_is_read_only_and_denials_shorten(self):
         for provider in ADAPTERS:
             with self.subTest(provider=provider):
@@ -894,7 +907,7 @@ P1.1
                               {"block", "deny"})
                 self.assertEqual(self.state(provider, "route-status", provider, "fixture"), "pending",
                                  "a blocked mutation must not resolve ownership as a side effect")
-                self.own(provider)
+                self.run_command(["bash", "-c", self.action(provider, "bind")], provider)
                 self.run_command(["bash", "-c", self.action(provider, "discuss")], provider)
                 for blocked in (chained_after, chained_before, substituted):
                     self.assertIn(self.hook(provider, "pre-tool-use.sh", blocked)["decision"],

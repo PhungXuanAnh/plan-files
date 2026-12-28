@@ -74,7 +74,8 @@ settings = {
                     {
                         "type": "command",
                         "command": "bash /old/plan-files/scripts/pre-tool-use.sh",
-                    }
+                    },
+                    {"type": "command", "command": "echo own"},
                 ],
             },
             {
@@ -110,7 +111,9 @@ assert settings["hooks"]["Notification"] == [{"matcher": "*", "hooks": []}]
 pre_tool_use = settings["hooks"]["PreToolUse"]
 assert pre_tool_use[0]["matcher"] == "unrelated-before"
 assert pre_tool_use[-1]["matcher"] == "unrelated-after"
-assert len(pre_tool_use) == 3
+# A user's own hook that shares a group with a planning hook keeps its group.
+assert pre_tool_use[2] == {"matcher": "stale-planning", "hooks": [{"type": "command", "command": "echo own"}]}
+assert len(pre_tool_use) == 4
 PY
 
 # A matching installation is a byte-for-byte no-op on repeat runs.

@@ -15,15 +15,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import sys
 from typing import NamedTuple
 
 from hook_runtime import doc_path, helper_command, plan_file, plan_state, script_path, shell_quote
-from plan_state import SETTLED, Phase, PlanState, explain_issue, parse_plan, visible_lines
-
-STATUS_ISSUES = ("BLOCKED_NO_REASON", "DEFERRED_NO_REASON", "PHASE_STATUS_INVALID")
-PROFILE_LINE = re.compile(r"\*\*Profile:\*\*\s*(A|B|C)\s*$")
+from plan_state import (SETTLED, Phase, PlanState, explain_issue, format_issues, non_phase_work, parse_plan,
+                        visible_lines)
 
 
 def read_plan(plan: str | Path) -> PlanState | None:
@@ -56,84 +53,11 @@ def truncate(text: str, limit: int) -> str:
     return text[:limit] + "..." if len(text) > limit else text
 
 
-def section_body(lines: list[str], heading: str) -> list[str]:
-    """Non-blank lines of the first `## <heading>` section, up to the next `## ` heading."""
-    body = []
-    capturing = False
-    for line in lines:
-        if line.rstrip() == f"## {heading}":
-            capturing = True
-            continue
-        if capturing and line.startswith("## "):
-            break
-        if capturing and line.strip():
-            body.append(line)
-    return body
-
-
 def current_phase_pointer(state: PlanState | None) -> str:
     """The exact `Phase N` pointer of `## Current Phase`, or an empty string."""
     if state is None or state.current_phase is None:
         return ""
     return f"Phase {state.current_phase}"
-
-
-def layout_valid(visible: list[str]) -> bool:
-    """One Current Phase, then one Phases section that holds every phase heading."""
-    headings = [line.rstrip() for line in visible if line.startswith("## ")]
-    if headings.count("## Current Phase") != 1 or headings.count("## Phases") != 1:
-        return False
-    if headings.index("## Current Phase") > headings.index("## Phases"):
-        return False
-    inside = [line for line in section_body(visible, "Phases") if line.startswith("### Phase")]
-    everywhere = [line for line in visible if line.startswith("### Phase")]
-    return len(inside) == len(everywhere)
-
-
-def current_phase_valid(state: PlanState, visible: list[str]) -> bool:
-    """Current Phase names an existing phase; it may be empty only while no phase has started."""
-    if state.current_phase is not None:
-        return state.phase(state.current_phase) is not None
-    if section_body(visible, "Current Phase"):
-        return False
-    return all(phase.status in {"", "pending"} for phase in state.phases)
-
-
-def profile_issue(visible: list[str]) -> str:
-    headings = [line for line in visible if line.rstrip() == "## Workflow Profile"]
-    if len(headings) != 1:
-        return "PROFILE_MISSING"
-    for line in section_body(visible, "Workflow Profile"):
-        if "**Profile:**" in line:
-            return "" if PROFILE_LINE.search(line) else "PROFILE_UNFILLED"
-    return "PROFILE_UNFILLED"
-
-
-def format_issues(state: PlanState | None) -> list[str]:
-    """Every structural, status and profile issue code of a plan, in reporting order."""
-    if state is None:
-        return ["PLAN_UNREADABLE"]
-    visible = visible_lines(state.lines)
-    issues: list[str] = []
-    if "PHASE_HEADING_INVALID" in state.issues:
-        issues.append("PHASE_HEADING_INVALID")
-    if not layout_valid(visible):
-        issues.append("SECTION_LAYOUT_INVALID")
-    else:
-        if not current_phase_valid(state, visible):
-            issues.append("CURRENT_PHASE_INVALID")
-        if not state.phases:
-            issues.append("NO_PHASES")
-    for code in STATUS_ISSUES:
-        if code in state.issues:
-            issues.append(code)
-    profile = profile_issue(visible)
-    if profile:
-        issues.append(profile)
-    # Later parser issues are often consequences of the first one.
-    if state.issues and state.issues[0] not in issues:
-        issues.append(state.issues[0])
-    return issues
 
 
 def format_message(issue: str, plan: str) -> str:
@@ -205,23 +129,10 @@ def stale_pointer(plan: str, state: PlanState) -> str:
 
 def hidden_work(plan: str, state: PlanState) -> str:
     """Unchecked work renamed to `### Step N:` would be invisible to every phase scan."""
-    heading = non_phase_work(visible_lines(state.lines))
+    heading = truncate(non_phase_work(visible_lines(state.lines)), 200)
     if not heading:
         return ""
     return f"FORMAT CONTRACT VIOLATION in {plan}: heading '### {heading}' contains unchecked '- [ ]' work items but is NOT a recognized phase heading. The ONLY heading form recognized as work is '### Phase N: Title' (level-3, the literal word 'Phase', a number, a colon). Rename it to a valid phase and add one recognized status. Do NOT stop until every block of unchecked work lives under a '### Phase N:' heading."
-
-
-def non_phase_work(visible: list[str]) -> str:
-    """The first non-phase `### ` heading whose body holds unchecked work."""
-    heading = ""
-    for line in visible:
-        if line.startswith("## ") or re.match(r"### Phase\s+\d", line):
-            heading = ""
-        elif line.startswith("### "):
-            heading = line.removeprefix("### ").strip()
-        elif heading and line.startswith("- [ ]"):
-            return truncate(heading, 200)
-    return ""
 
 
 def bounded_warning(text: str, limit: int = 3000) -> str:

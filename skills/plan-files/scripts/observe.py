@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
+from hook_runtime import privacy_key
 from machine_state import hook_log_dir
 from plan_state import active_plan_path, context_payload, parse_plan
 
@@ -47,11 +48,12 @@ def _blocks(path: Path, marker: str) -> list[str]:
 
 def _hook_metrics(project_root: Path, plan: Path | None) -> dict[str, object]:
     log_root = hook_log_dir(project_root)
-    plan_text = str(plan.resolve()) if plan else ""
+    # Logs written before task names were hashed hold the plain name.
+    task_names = {plan.parent.name, privacy_key(plan.parent.name)} if plan else set()
 
     stop_records: list[dict[str, object]] = []
     for block in _blocks(log_root / "agent-stop.log", "=== agent-stop ==="):
-        if plan_text and plan_text not in block:
+        if task_names and _scope(block)["task"] not in task_names:
             continue
         match = STOP_RE.search(block)
         telemetry = STOP_TELEMETRY_RE.search(block)
@@ -78,7 +80,7 @@ def _hook_metrics(project_root: Path, plan: Path | None) -> dict[str, object]:
 
     post_records: list[dict[str, object]] = []
     for block in _blocks(log_root / "post-tool-use.log", "=== post-tool-use ==="):
-        if plan_text and plan_text not in block:
+        if task_names and _scope(block)["task"] not in task_names:
             continue
         match = POST_RE.search(block)
         injection = INJECTION_RE.search(block)

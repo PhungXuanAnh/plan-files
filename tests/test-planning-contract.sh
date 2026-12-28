@@ -813,11 +813,12 @@ for SPEC in 'codex codex-contract'; do
 done
 grep -q '^- \[ \] \[P1.1\]' "$PLAN_DIR/tasks.md" || fail "PostTool never auto-completes an item"
 POST_LOG=$(cat "$HOOK_LOGS/post-tool-use.log")
+TASK_HASH=$(printf test-task | sha256sum | cut -c1-16)
 assert_contains "$POST_LOG" "item_state fingerprint=" "PostTool log exposes fingerprint"
 assert_contains "$POST_LOG" "active_item=P1.1" "PostTool log exposes Active Item"
 assert_contains "$POST_LOG" "checkpoint_lag=" "PostTool log exposes checkpoint lag"
 assert_contains "$POST_LOG" "stale=true" "PostTool log exposes stale state"
-assert_contains "$POST_LOG" "scope provider=codex task=test-task session=" "PostTool telemetry has scoped privacy-safe identity"
+assert_contains "$POST_LOG" "scope provider=codex task=$TASK_HASH session=" "PostTool telemetry has scoped privacy-safe identity"
 assert_contains "$POST_LOG" "injection emitted=" "PostTool telemetry records injection decisions"
 assert_contains "$POST_LOG" "bytes=" "PostTool telemetry records exact injection bytes"
 assert_not_contains "$POST_LOG" "codex-contract" "PostTool telemetry does not log raw session identity"
@@ -842,9 +843,11 @@ STOP_LOG=$(cat "$HOOK_LOGS/agent-stop.log")
 assert_contains "$STOP_LOG" "progress fingerprint=" "Stop log exposes fingerprint"
 assert_contains "$STOP_LOG" "no_progress_count=1" "Stop log exposes repeated no-progress count"
 assert_contains "$STOP_LOG" "active_item=P1.1" "Stop log exposes Active Item"
-assert_contains "$STOP_LOG" "scope provider=codex task=test-task session=" "Stop telemetry has scoped privacy-safe identity"
+assert_contains "$STOP_LOG" "scope provider=codex task=$TASK_HASH session=" "Stop telemetry has scoped privacy-safe identity"
 assert_contains "$STOP_LOG" "stop continuation=true" "Stop telemetry records continuation"
-assert_not_contains "$STOP_LOG" "codex-contract" "Stop telemetry does not log raw session identity"
+for RAW in codex-contract test-task "$PROJECT" "Verify the planning contract"; do
+    assert_not_contains "$(cat "$HOOK_LOGS"/*.log)" "$RAW" "hook logs hold no session, task, path or plan text"
+done
 assert_not_contains "$CODEX_REPEAT_OUTPUT" "Monitor" "background/async nudge does not fire on only the first no-progress repeat"
 
 # A second consecutive no-progress Stop (still no plan change) nudges toward

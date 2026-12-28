@@ -68,6 +68,8 @@ $active
 ## Verification
 - fixture: current
 EOF
+    printf '## Current Summary\n- fixture\n' > "$dir/findings.md"
+    printf '## Active Decisions\n- None.\n' > "$dir/decisions.md"
 }
 
 hook() {

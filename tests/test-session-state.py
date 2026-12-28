@@ -12,7 +12,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/plan-files/scripts"))
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/plan-files/scripts"
+sys.path.insert(0, str(SCRIPTS))
 from session_state import SessionError, SessionStore, identity, plan_transaction
 
 
@@ -234,7 +235,9 @@ class SessionIsolation(unittest.TestCase):
             self.make_task(task)
             tasks = self.store.plans / task / "plan.md"
             tasks.write_text("""## Task Identity
-Verify lifecycle in an isolated fixture.
+- Deliverable: lifecycle fixture
+- Anchors: none
+- Non-goals: none
 ## Goal
 Verify completion preserves other sessions.
 ## Workflow Profile
@@ -242,12 +245,19 @@ Verify completion preserves other sessions.
 ## Current Phase
 Phase 1
 ## Active Item
+## Resume Checkpoint
+- **Next action:** Report the verified artifact.
+- **Blocker:** none
 ## Phases
 ### Phase 1: Verify
 - [x] [P1.1] Verified artifact.
   - Evidence: fixture artifact checked
 - **Status:** complete
+## Verification
+- Fixture checked.
 """)
+            (tasks.parent / "findings.md").write_text("## Current Summary\n- Artifact verified.\n")
+            (tasks.parent / "decisions.md").write_text("## Active Decisions\n- None.\n")
             for status in ("deferred (user postponed)", "blocked (external service)", "complete"):
                 content = tasks.read_text()
                 import re
@@ -270,10 +280,34 @@ Phase 1
         newer = self.store.route("claude", "b")
         newer.parent.mkdir(parents=True)
         newer.write_text("schema=3\nstatus=idle\nassociated=task-a\n")
+        explain = [sys.executable, str(SCRIPTS / "hook_explain.py"), "--provider", "codex", "--session-id", "a",
+                   "--project-root", str(self.root), "--command", "ls"]
+        self.assertIn("older version", subprocess.run(explain, capture_output=True, text=True).stdout)
+        self.assertTrue(legacy.exists())
         store = SessionStore(self.root)
         self.assertFalse(legacy.exists())
         self.assertEqual(store.pending("codex", "a"), "task-a")
         self.assertEqual(store.read(newer)["associated"], "task-a")
+
+    def test_plan_behind_a_linked_tmp_stays_reserved(self):
+        temp = tempfile.TemporaryDirectory(prefix="linked-tmp-")
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        storage = base / "storage"
+        workspace = base / "workspace"
+        (storage / "plan-files/shared").mkdir(parents=True)
+        (storage / "plan-files/shared/plan.md").write_text("# shared\n")
+        workspace.mkdir()
+        (workspace / ".plan-files").touch()
+        (workspace / "tmp").symlink_to(storage)
+        SessionStore(workspace).claim("codex", "owner", "shared")
+        physical = storage / "plan-files/shared/plan.md"
+        for start, refusal in ((workspace, "reserved by another session"), (storage, "cannot tell which workspace")):
+            result = subprocess.run(
+                [sys.executable, str(SCRIPTS / "plan_checkpoint.py"), "--plan", str(physical),
+                 "progress", "P1.1", "--evidence", "x"], cwd=start, capture_output=True, text=True,
+                env={**os.environ, "PWF_PROJECT_ROOT": "", "PWF_SESSION_ADAPTER": "codex", "PWF_SESSION_ID": "other"})
+            self.assertIn(refusal, result.stdout)
 
     def test_obsolete_paths_are_ignored_and_current_state_remains_authoritative(self):
         import runpy
