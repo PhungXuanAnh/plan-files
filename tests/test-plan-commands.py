@@ -554,6 +554,14 @@ Phase 1
             self.assertEqual(payload["view_meta"]["serialized_chars"], len(output))
             self.assertLessEqual(len(output), 4096, number)
         self.assertLessEqual({(), ("truncation_detail",), ("truncation_detail", "fingerprints")}, reported)
+        # JSON writes each escape byte of pasted terminal output as six characters.
+        colored = "\x1b" * 500
+        self.tasks.write_text(self.tasks.read_text().replace("Phase 1\n## Active Item\n", "Phase 2\n## Active Item\nP2.1\n")
+                              .replace("External followup finished.", colored).replace("Evidence: pending", f"Evidence: {colored}")
+                              .replace("deferred (user assigned this to another owner)", "in_progress"))
+        payload = overview_payload(self.tasks, 800, 4096)
+        self.assertIn("active_item_text", payload["view_meta"]["degraded"])
+        self.assertLessEqual(len(overview_json(payload)), 4096)
 
     def test_active_decision_consolidation_is_explicit_and_recoverable(self):
         decisions = self.plan / "decisions.md"

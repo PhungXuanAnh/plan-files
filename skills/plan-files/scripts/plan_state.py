@@ -1084,26 +1084,32 @@ def overview_payload(plan: Path, max_chars: int, total_max_chars: int = DEFAULT_
         "open_decision_questions",
         "resume_checkpoint",
     )
-    rendered = _render_overview(payload, sections, total_max_chars, degraded)
-    for key in trim_order:
-        if len(rendered) <= total_max_chars:
-            break
-        value = str(payload[key])
-        if not value:
-            continue
-        payload[key] = ""
-        empty_rendered = _render_overview(payload, sections, total_max_chars, degraded)
-        if len(empty_rendered) <= total_max_chars:
-            low, high = 0, len(value)
-            while low < high:
-                middle = (low + high + 1) // 2
-                payload[key] = value[:middle]
-                if len(_render_overview(payload, sections, total_max_chars, degraded)) <= total_max_chars:
-                    low = middle
-                else:
-                    high = middle - 1
-            payload[key] = value[:low]
+
+    def shorten(keys: tuple[str, ...]) -> str:
+        """Cut these texts, in order, until the overview fits."""
         rendered = _render_overview(payload, sections, total_max_chars, degraded)
+        for key in keys:
+            if len(rendered) <= total_max_chars:
+                break
+            value = str(payload[key])
+            if not value:
+                continue
+            payload[key] = ""
+            empty_rendered = _render_overview(payload, sections, total_max_chars, degraded)
+            if len(empty_rendered) <= total_max_chars:
+                low, high = 0, len(value)
+                while low < high:
+                    middle = (low + high + 1) // 2
+                    payload[key] = value[:middle]
+                    if len(_render_overview(payload, sections, total_max_chars, degraded)) <= total_max_chars:
+                        low = middle
+                    else:
+                        high = middle - 1
+                payload[key] = value[:low]
+            rendered = _render_overview(payload, sections, total_max_chars, degraded)
+        return rendered
+
+    rendered = shorten(trim_order)
 
     # Last resort: shed structural detail rather than fail. A resume that
     # returns nothing is strictly worse than one that returns the restore-
@@ -1136,7 +1142,11 @@ def overview_payload(plan: Path, max_chars: int, total_max_chars: int = DEFAULT_
             entry for entry in list(payload["phases"]) if entry.get("phase") == active_phase
         ]
         degraded.append("non_current_phases")
-        _render_overview(payload, sections, total_max_chars, degraded)
+        rendered = _render_overview(payload, sections, total_max_chars, degraded)
+    if len(rendered) > total_max_chars:
+        # Their limits count characters, and JSON escapes make quotes and control characters longer.
+        degraded.append("active_item_text")
+        shorten(("active_evidence", "first_unchecked_text", "active_text"))
     return payload
 
 

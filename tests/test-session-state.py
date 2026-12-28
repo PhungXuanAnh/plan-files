@@ -1,5 +1,6 @@
 """Session routing invariants, with real competing processes and isolated files."""
 import concurrent.futures
+import errno
 import json
 import multiprocessing
 from multiprocessing.managers import SyncManager
@@ -344,6 +345,13 @@ Phase 1
         shutil.rmtree(storage / "plan-files")
         (storage / "plan-files").mkdir()
         self.assertEqual(SessionStore(second).owners("shared"), [])
+
+    def test_unreadable_directory_mark_grants_nothing(self):
+        self.store.claim("codex", "owner", "task-a")
+        with patch("os.getxattr", side_effect=OSError(errno.EIO, "Input/output error")):
+            with self.assertRaises(OSError):
+                SessionStore(self.root).claim("claude", "other", "task-a")
+        self.assertEqual(self.store.owners("task-a"), [self.store.route("codex", "owner")])
 
     def test_obsolete_paths_are_ignored_and_current_state_remains_authoritative(self):
         import runpy

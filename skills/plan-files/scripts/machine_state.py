@@ -7,11 +7,16 @@ not travel with a project folder that is synced or committed to other machines.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 from pathlib import Path
 
 DIRECTORY_MARK = "user.plan-files.id"
+# No plan directory, no mark on it, or a file system that keeps none.
+UNMARKED = {errno.ENOENT, errno.ENOTDIR, errno.ENODATA, errno.ENOTSUP}
+# Marked already, or a directory this user cannot mark.
+UNMARKABLE = {errno.EEXIST, errno.ENOTSUP, errno.EROFS, errno.EACCES, errno.EPERM}
 
 
 def state_home() -> Path:
@@ -32,15 +37,19 @@ def mark_directory(plans: Path) -> None:
     """
     try:
         os.setxattr(plans, DIRECTORY_MARK, os.urandom(16).hex().encode(), os.XATTR_CREATE)
-    except OSError:
-        return  # already marked, or this file system keeps no marks
+    except OSError as error:
+        if error.errno not in UNMARKABLE:
+            raise
 
 
 def directory_mark(plans: Path) -> bytes:
+    """The mark, or nothing for an unmarked directory; any other failure leaves its owners unknown and is raised."""
     try:
         return os.getxattr(plans, DIRECTORY_MARK)
-    except OSError:
-        return b""
+    except OSError as error:
+        if error.errno in UNMARKED:
+            return b""
+        raise
 
 
 def own_sessions_dir(root: Path) -> Path:
