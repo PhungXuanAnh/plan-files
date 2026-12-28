@@ -19,7 +19,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills/plan-files/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from plan_state import parse_plan, restore_payload
 from machine_state import sessions_dir
-from session_state import SessionStore, plan_transaction
+from session_state import SessionStore
 
 
 def checkpoint_worker(plan, operation, ready, proceed, results):
@@ -515,8 +515,12 @@ Phase 1
         finish = ("plan_checkpoint.py", "deactivate-pointer", "--project-root", self.project)
         self.assertIn("RESTORE_FINDINGS_MISSING", self.call(*finish, check=False).stdout)
         store = SessionStore(self.project)
-        self.assertTrue(store.resolve("codex", "commands"))
         findings.write_text(summary)
+        closable = self.tasks.read_text()
+        self.tasks.write_text(closable.replace("## Verification\n", "## Verification\n- [ ] [V1.2] Check the result.\n"))
+        self.assertIn("WORK_OUTSIDE_PHASES", self.call(*finish, check=False).stdout)
+        self.assertTrue(store.resolve("codex", "commands"))
+        self.tasks.write_text(closable)
         self.call(*finish)
         self.assertEqual(store.resolve("codex", "commands"), "")
 
@@ -538,6 +542,15 @@ Phase 1
         view = store.bind("codex", "commands", "work").splitlines()[2]
         self.assertEqual(json.loads(view)["view_meta"]["serialized_chars"], len(view))
         self.assertLessEqual(len(view), 4096)
+
+    def test_overview_too_large_for_every_section_degrades_within_its_limit(self):
+        for number in range(40):
+            (self.plan / f"evidence-{number}-{'long-name-' * 5}.md").write_text("x\n")
+        output = self.call("plan_state.py", "overview").stdout.strip()
+        meta = json.loads(output)["view_meta"]
+        self.assertEqual(meta["degraded"], ["truncation_detail", "fingerprints"])
+        self.assertEqual(meta["serialized_chars"], len(output))
+        self.assertLessEqual(len(output), 4096)
 
     def test_active_decision_consolidation_is_explicit_and_recoverable(self):
         decisions = self.plan / "decisions.md"

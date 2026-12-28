@@ -54,6 +54,7 @@ ${XDG_STATE_HOME:-~/.local/state}/plan-files/<root name>-<root hash>/
 ```
 
 - `SessionStore` moves legacy `<project-root>/tmp/plan-files/.sessions/` records into `sessions/` on first open; a record already there wins.
+- One store serves one physical `tmp/plan-files`: workspaces that reach the same directory through symlinks or bind mounts use the store of the first one registered in `plan-directories/<device>-<inode>`. Get the store path from `machine_state.sessions_dir`, never from the root hash.
 - An execution lease exclusively reserves a task; a persistent association only nominates it for resumption. Valid Stop and SessionEnd release execution, while blocked Stop and outstanding tools retain it. Read-only discussions may coexist; record writes require exclusive access and a fresh snapshot. `.sessions/` is the only ownership source and `.plan-files` only marks the root. New prompts use the session’s prior task or an explicit plan path; unrelated sessions receive no candidate or plan enforcement.
 - On every new prompt, classify the candidate as `SAME`, `DIFFERENT`, or `AMBIGUOUS`. Bind before loading SAME state; never mutate a DIFFERENT candidate; ask before changing an AMBIGUOUS one.
 - `overview`/`resume-pack` schema 2 has a strict cap of 4,096 serialized characters and names targeted follow-up reads for shortened sections.
@@ -138,7 +139,7 @@ The core entry is `hook_lifecycle.lifecycle(event, provider, arguments, raw)` (p
 - Update the compact entrypoint, focused reference, template, examples/README, and provider comments/tests together when behavior changes; do not duplicate all conditional detail back into `SKILL.md`.
 - Output-schema changes should be additive when possible and documented in `references/plan-operations.md` or `references/observing-runs.md`.
 - Preserve unrelated dirty worktree state. Never push code or submit review comments unless the user explicitly asks.
-- Keep tests concise and consolidate related cases. `make test` runs `TEST_JOBS` (default 4) test files at a time.
+- Keep tests concise and consolidate related cases. `make test` runs `make lint` (pyflakes: undefined and unused names), then `TEST_JOBS` (default 4) test files at a time.
 
 Before handing off a behavioral change, run the applicable checks, including:
 

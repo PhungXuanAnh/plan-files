@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import fcntl
 import hashlib
-import importlib.util
 import io
 import json
 import os

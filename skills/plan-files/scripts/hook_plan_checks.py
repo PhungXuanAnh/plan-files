@@ -128,11 +128,11 @@ def stale_pointer(plan: str, state: PlanState) -> str:
 
 
 def hidden_work(plan: str, state: PlanState) -> str:
-    """Unchecked work renamed to `### Step N:` would be invisible to every phase scan."""
+    """Unchecked work under `### Step N:` or `## Verification` is invisible to every phase scan."""
     heading = truncate(non_phase_work(visible_lines(state.lines)), 200)
     if not heading:
         return ""
-    return f"FORMAT CONTRACT VIOLATION in {plan}: heading '### {heading}' contains unchecked '- [ ]' work items but is NOT a recognized phase heading. The ONLY heading form recognized as work is '### Phase N: Title' (level-3, the literal word 'Phase', a number, a colon). Rename it to a valid phase and add one recognized status. Do NOT stop until every block of unchecked work lives under a '### Phase N:' heading."
+    return f"FORMAT CONTRACT VIOLATION in {plan}: heading '{heading}' contains unchecked '- [ ]' work items but is NOT a recognized phase heading. The ONLY heading form recognized as work is '### Phase N: Title' (level-3, the literal word 'Phase', a number, a colon). Rename it to a valid phase with one recognized status, or move the items into a phase; write a check that is not work as a plain '- ' bullet. Do NOT stop until every block of unchecked work lives under a '### Phase N:' heading."
 
 
 def bounded_warning(text: str, limit: int = 3000) -> str:

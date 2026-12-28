@@ -84,7 +84,7 @@ Use P ids for work and V ids for phase acceptance:
 - IDs are globally unique, match their containing phase number, and are never reused.
 - Every phase checkbox, including completed work, has exactly one indented Evidence line.
 - Outcomes are falsifiable observable states, not broad activities.
-- Scope/invariants remain prose, not work checkboxes.
+- Scope/invariants remain prose, not work checkboxes. An unchecked `- [ ]` under any heading outside a phase, such as `## Verification`, is work no phase tracks: it blocks operational work and closing.
 - Checked evidence is concise and non-placeholder: command result, UI/API state, test result, or artifact reference.
 - Partial evidence can remain on the unchecked Active Item. Attempted work is not completion.
 - Acceptance items remain before the phase status.

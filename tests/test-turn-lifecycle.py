@@ -215,7 +215,6 @@ P1.1
 
     def test_anonymous_failures_legacy_age_and_orphan_reclaim(self):
         self.store.bind("copilot", "writer", "task-a")
-        file = self.store.route("copilot", "writer")
         payload = {"tool_name": "Write", "timestamp": "2026-10-10T00:00:00Z",
                    "tool_input": {"file_path": str(self.directory / "findings.md"), "content": "record"}}
         for _ in range(2):

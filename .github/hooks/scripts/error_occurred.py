@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "skills/plan-files/scripts"))
 from hook_runtime import (LockedLog, context_output, enter_project_root, plan_file, planning_disabled,  # noqa: E402
-                          state)
+                          privacy_key, state)
 from session_state import remembered_project_roots  # noqa: E402
 
 MAX_MESSAGE_CHARS = 200
@@ -40,7 +40,7 @@ def error_occurred(raw: str) -> str:
     if not plan_dir or not message:
         return "{}"
     plan = plan_file(plan_dir)
-    LockedLog("error-occurred.log")(f"event=ErrorOccurred task={os.path.basename(plan_dir)} input_bytes={len(raw)}")
+    LockedLog("error-occurred.log")(f"event=ErrorOccurred task={privacy_key(os.path.basename(plan_dir))} input_bytes={len(raw)}")
     return context_output("ErrorOccurred", f"[plan-files] Error detected: {message}. Log this error in {plan} under "
                                            "Errors Encountered with the attempt number and resolution.")
 

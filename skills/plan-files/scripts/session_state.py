@@ -25,7 +25,7 @@ import time
 
 from feedback_transport import feedback_path, valid_file
 from global_commands import bind_command, helper_command
-from machine_state import sessions_dir
+from machine_state import own_sessions_dir, record_keeper, record_keeper_file, sessions_dir
 from plan_paths import ARCHIVE_JOURNAL, conflicting_plan_files, resolve_plan_file
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -106,6 +106,15 @@ def planning_root(root: Path) -> Path:
     return root / "tmp/plan-files"
 
 
+def superseded_stores(root: Path) -> list[Path]:
+    """Record directories of this workspace whose contents belong in sessions_dir(root)."""
+    stores = [planning_root(root) / ".sessions"]  # an older version kept them in the project
+    own = own_sessions_dir(root)
+    if own != sessions_dir(root):
+        stores.append(own)
+    return [store for store in stores if store.is_dir()]
+
+
 NATIVE_SESSION_VARIABLES = (("codex", "CODEX_THREAD_ID"), ("claude", "CLAUDE_SESSION_ID"),
                             ("copilot", "COPILOT_AGENT_SESSION_ID"), ("grok", "GROK_SESSION_ID"),
                             ("agy", "ANTIGRAVITY_CONVERSATION_ID"))
@@ -179,28 +188,26 @@ class SessionStore:
         self.root = root.resolve()
         self.plans = planning_root(self.root)
         self.sessions = sessions_dir(self.root)
-        self.adopt_legacy_sessions()
+        for store in superseded_stores(self.root):
+            self.adopt(store)
 
-    def adopt_legacy_sessions(self) -> None:
-        """Move records an older version kept in <root>/tmp/plan-files/.sessions into this machine's store."""
-        legacy = self.plans / ".sessions"
-        if not legacy.is_dir():
-            return
+    def adopt(self, superseded: Path) -> None:
+        """Move the records of a superseded store into this one."""
         with self.lock():
             try:
-                legacy_lock = (legacy / ".routing.lock").open("a")
+                superseded_lock = (superseded / ".routing.lock").open("a")
             except FileNotFoundError:
                 return  # another process adopted it while this one waited
-            with legacy_lock:
-                fcntl.flock(legacy_lock.fileno(), fcntl.LOCK_EX)
-                for source in legacy.rglob("*"):
-                    target = self.sessions / source.relative_to(legacy)
-                    # A record already in the new store is newer than its legacy copy.
+            with superseded_lock:
+                fcntl.flock(superseded_lock.fileno(), fcntl.LOCK_EX)
+                for source in superseded.rglob("*"):
+                    target = self.sessions / source.relative_to(superseded)
+                    # A record already in this store is newer than its superseded copy.
                     if source.is_dir() or source.name == ".routing.lock" or target.exists():
                         continue
                     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     shutil.copy2(source, target)
-                shutil.rmtree(legacy)
+                shutil.rmtree(superseded)
 
     def accepts_state(self) -> bool:
         return any(p.exists() for p in (self.root / ".plan-files", self.root / ".git", self.plans))
@@ -265,7 +272,22 @@ class SessionStore:
         fd = os.open(path, os.O_RDONLY if preview else os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(fd, "r" if preview else "r+") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_SH if shared or preview else fcntl.LOCK_EX)
+            if not preview:
+                self.keep_records()
             yield
+
+    def keep_records(self) -> None:
+        """Caller holds the routing lock; one store decides who owns the tasks of a plan directory."""
+        if self.plans.is_dir() and not record_keeper(self.root):
+            file = record_keeper_file(self.plans)
+            file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with (file.parent / ".lock").open("a") as registry_lock:
+                fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
+                if not record_keeper(self.root):
+                    atomic_text(file, str(self.root))
+        if sessions_dir(self.root) != self.sessions:
+            raise SessionError("another workspace that shares this plan directory has just started to keep its session "
+                               "records; run the command again")
 
     def excludes(self) -> None:
         if not (self.root / ".git").is_dir():

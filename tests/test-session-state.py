@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/plan-files/scripts"
 sys.path.insert(0, str(SCRIPTS))
+from machine_state import hook_log_dir, own_sessions_dir
 from session_state import SessionError, SessionStore, identity, plan_transaction
 
 
@@ -282,7 +283,7 @@ Phase 1
         newer.write_text("schema=3\nstatus=idle\nassociated=task-a\n")
         explain = [sys.executable, str(SCRIPTS / "hook_explain.py"), "--provider", "codex", "--session-id", "a",
                    "--project-root", str(self.root), "--command", "ls"]
-        self.assertIn("older version", subprocess.run(explain, capture_output=True, text=True).stdout)
+        self.assertIn("superseded session records", subprocess.run(explain, capture_output=True, text=True).stdout)
         self.assertTrue(legacy.exists())
         store = SessionStore(self.root)
         self.assertFalse(legacy.exists())
@@ -308,6 +309,34 @@ Phase 1
                  "progress", "P1.1", "--evidence", "x"], cwd=start, capture_output=True, text=True,
                 env={**os.environ, "PWF_PROJECT_ROOT": "", "PWF_SESSION_ADAPTER": "codex", "PWF_SESSION_ID": "other"})
             self.assertIn(refusal, result.stdout)
+
+    def test_workspaces_sharing_a_plan_directory_share_its_records(self):
+        with tempfile.TemporaryDirectory(prefix="shared-plans-") as base:
+            storage, linked = Path(base, "storage"), Path(base, "linked")
+            for root in (storage, linked):
+                root.mkdir()
+                (root / ".plan-files").touch()
+            directory = storage / "tmp/plan-files/shared"
+            directory.mkdir(parents=True)
+            (directory / "plan.md").write_text("# shared\n")
+            (linked / "tmp").symlink_to(storage / "tmp")
+            # An older version kept one set of records per workspace.
+            separate = own_sessions_dir(linked) / "codex/early.state"
+            separate.parent.mkdir(parents=True)
+            separate.write_text("schema=3\nstatus=idle\nassociated=shared\n")
+            SessionStore(storage).pending("claude", "other")
+            store = SessionStore(linked)
+            self.assertEqual(store.sessions, own_sessions_dir(storage))
+            self.assertTrue((store.sessions / "codex/early.state").is_file())
+            self.assertFalse(separate.exists())
+            store.claim("codex", "owner", "shared")
+            with self.assertRaisesRegex(SessionError, "reserved by"):
+                SessionStore(storage).claim("claude", "other", "shared")
+            with patch.dict(os.environ, {"PWF_PROJECT_ROOT": str(storage), "PWF_SESSION_ADAPTER": "claude",
+                                         "PWF_SESSION_ID": "other"}):
+                with self.assertRaisesRegex(SessionError, "reserved by another session"):
+                    with plan_transaction(directory / "plan.md"):
+                        self.fail("a session of the other workspace wrote an owned plan")
 
     def test_obsolete_paths_are_ignored_and_current_state_remains_authoritative(self):
         import runpy
@@ -539,6 +568,7 @@ Phase 1
                                         input=json.dumps({"sessionId": "reader", "error": "fixture"}),
                                         text=True, capture_output=True, env=env, cwd=self.root, check=True)
                 self.assertIn("error-task/plan.md", result.stdout)
+                self.assertNotIn("error-task", (hook_log_dir(self.root) / "error-occurred.log").read_text())
                 self.assertNotIn("task-a/plan.md", result.stdout)
         env_file = self.root / "claude-env"
         env_file.write_text("export PWF_SESSION_OWNER=1:verified\n")

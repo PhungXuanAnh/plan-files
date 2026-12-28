@@ -1,4 +1,4 @@
-.PHONY: help test behavioral-eval check-installs injected-content plan-overview \
+.PHONY: help lint test behavioral-eval check-installs injected-content plan-overview \
         install-skill-copilot install-skill-claude-code install-skill-codex install-skill-grok install-skill-agy install-skill-kiro install-skills \
         install-hook-copilot install-hook-claude-code install-hook-codex install-hook-grok install-hook-agy install-hooks \
         install-copilot install-claude-code install-codex install-grok install-agy install-commands install-global install \
@@ -10,8 +10,12 @@ help: ## Show this help
 TEST_FILES := $(wildcard tests/test-*.py tests/test-*.sh)
 TEST_JOBS ?= 4
 
+# py_compile accepts a call to a name that does not exist; pyflakes reports it.
+lint: ## Report undefined and unused Python names (needs pyflakes)
+	@git ls-files -z '*.py' | xargs -0 python3 -m pyflakes
+
 # One line per passing file; a failing file prints its whole output and fails the target.
-test: ## Run planning contract tests, TEST_JOBS files at a time
+test: lint ## Run planning contract tests, TEST_JOBS files at a time
 	@printf '%s\n' $(TEST_FILES) | xargs -P $(TEST_JOBS) -I{} bash -c ' \
 		case {} in *.py) runner=python3 ;; *) runner=bash ;; esac; \
 		if output=$$($$runner {} 2>&1); then echo "ok   {}"; else echo "FAIL {}"; echo "$$output"; exit 1; fi'

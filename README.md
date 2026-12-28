@@ -27,7 +27,7 @@ Session leases and hook logs belong to processes on one machine, so they live ou
 └── hook-logs/           # hook debug logs read by observe.py
 ```
 
-Records an older version kept in `<project root>/tmp/plan-files/.sessions/` move into `sessions/` automatically the first time a hook or helper opens the session store; a record already in the new store wins. Older `tmp/hook-logs/plan-files/` logs are not moved; delete them when no longer needed.
+Records an older version kept in `<project root>/tmp/plan-files/.sessions/` move into `sessions/` automatically the first time a hook or helper opens the session store; a record already in the new store wins. When symlinks or bind mounts give several workspaces the same `tmp/plan-files/`, they share the `sessions/` of the first one that wrote a record, named by a file in `${XDG_STATE_HOME:-~/.local/state}/plan-files/plan-directories/`. Older `tmp/hook-logs/plan-files/` logs are not moved; delete them when no longer needed.
 
 Session hooks add `tmp/*` and `.plan-files` to the project root's `.git/info/exclude` without duplicating existing entries. They skip this when `.git` is not a directory. This keeps untracked runtime files local without changing `.gitignore`.
 

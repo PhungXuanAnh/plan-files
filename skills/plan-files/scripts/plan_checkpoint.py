@@ -21,7 +21,6 @@ from plan_state import (
     pointer_path,
     resolve_plan_argument,
     resolve_project_root,
-    ITEM_ID_RE,
     PHASE_RE,
     PLACEHOLDER_EVIDENCE,
     STATUS_RE,

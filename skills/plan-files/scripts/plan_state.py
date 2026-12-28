@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-from plan_paths import PLAN_FILENAME, PLAN_FILENAMES, conflicting_plan_files, resolve_plan_file
+from plan_paths import PLAN_FILENAMES, conflicting_plan_files, resolve_plan_file
 
 
 PHASE_RE = re.compile(r"^### Phase\s+(\d+):\s+(?!.*\[(?:complete|in_progress|pending)\]\s*$)(.+?)\s*$")
@@ -663,13 +663,14 @@ def format_issues(state: PlanState | None) -> list[str]:
 
 
 def non_phase_work(visible: list[str]) -> str:
-    """The first non-phase `### ` heading whose body holds unchecked work."""
-    heading = ""
+    """The first heading outside every phase whose body holds unchecked work."""
+    heading = "top of the file"
     for line in visible:
-        if line.startswith("## ") or re.match(r"### Phase\s+\d", line):
+        if re.match(r"### Phase\s+\d", line):
             heading = ""
-        elif line.startswith("### "):
-            heading = line.removeprefix("### ").strip()
+        # A single # may be a shell comment in a code block.
+        elif re.match(r"#{2,3} ", line):
+            heading = line.strip()
         elif heading and line.startswith("- [ ]"):
             return heading
     return ""
@@ -1142,7 +1143,7 @@ def overview_payload(plan: Path, max_chars: int, total_max_chars: int = DEFAULT_
         assert isinstance(next_read, dict)
         next_read["phases"] = "plan_state.py phase PLAN N"
         next_read["fingerprints"] = "plan_state.py fingerprint FILE"
-        meta["serialized_chars"] = len(_overview_dump(payload))
+        meta["serialized_chars"] = len(overview_json(payload))
     return payload
 
 
@@ -1206,7 +1207,7 @@ ISSUE_EXPLANATIONS: dict[str, str] = {
     "NO_PHASES": 'the plan has no "### Phase N: Title" heading under "## Phases"',
     "PROFILE_MISSING": 'add exactly one "## Workflow Profile" section with "**Profile:** A", B or C',
     "PROFILE_UNFILLED": 'set "**Profile:**" under "## Workflow Profile" to exactly one of A, B or C',
-    "WORK_OUTSIDE_PHASES": 'unchecked work sits under a "### " heading that is not "### Phase N: Title"',
+    "WORK_OUTSIDE_PHASES": 'unchecked work sits under a heading that is not "### Phase N: Title"',
     "PHASE_STATUS_INVALID": (
         "a phase does not have exactly one recognized status line; write it unindented as "
         '"- **Status:** pending", in_progress, complete, blocked (reason) or deferred (reason), with nothing after it'

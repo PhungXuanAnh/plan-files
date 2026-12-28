@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from session_state import planning_root, project_root
+from session_state import project_root, superseded_stores
 
 
 def main() -> int:
@@ -24,9 +24,9 @@ def main() -> int:
     session = args.session_id or os.environ.get(session_vars[args.provider])
     if not session:
         parser.error("--session-id is required when no verified session environment is available")
-    legacy_sessions = planning_root(project_root(args.project_root)) / ".sessions"
-    if legacy_sessions.is_dir():
-        print(json.dumps({"ok": False, "error": f"{legacy_sessions} holds session records of an older version; the next "
+    superseded = superseded_stores(project_root(args.project_root))
+    if superseded:
+        print(json.dumps({"ok": False, "error": f"{superseded[0]} holds superseded session records; the next "
                           "hook event or planning command in this workspace moves them, then run this again"}))
         return 2
     scripts = Path(__file__).resolve().parent
