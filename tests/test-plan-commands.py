@@ -88,6 +88,7 @@ class PlanCommands(unittest.TestCase):
             for command, expected in (
                 (f"cat {quoted}", True),
                 ("cat 'installed skill/SKILL.md'", True),
+                (f'echo "$(date)"; cat {quoted}', True),
                 (f"cat {quoted}.backup", False),
                 (f"cat {quoted}; touch app.py", False),
                 (f"cat {quoted} > app.py", False),

@@ -1577,7 +1577,8 @@ def names_skill_document(payload: dict, skill_md: str) -> bool:
         return tool_input.get("skill") == Path(target).parent.name
     candidates = list(strings(tool_input))
     for segment in shell_segments(shell_command_text(tool_input)) or []:
-        candidates.extend(segment.argv)
+        # A null byte marks a substitution, whose result the text does not tell.
+        candidates.extend(word for word in segment.argv if "\x00" not in word)
     cwd = call_directory(payload)
     for candidate in candidates:
         path = os.path.expanduser(candidate)
