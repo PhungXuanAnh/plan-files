@@ -25,7 +25,7 @@ import time
 
 from feedback_transport import feedback_path, valid_file
 from global_commands import bind_command, helper_command
-from machine_state import own_sessions_dir, record_keeper, record_keeper_file, sessions_dir
+from machine_state import mark_directory, own_sessions_dir, sessions_dir
 from plan_paths import ARCHIVE_JOURNAL, conflicting_plan_files, resolve_plan_file
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -41,6 +41,7 @@ CODEX_TURN_END_HINT = ("; Codex sends no PostToolUse for a call that failed (for
 CLAUDE_TURN_END_HINT = ("; Claude can run PreToolUse for a call it then drops without a result, and reports background "
                         "completion through its Stop registry: end this reply so Stop retires them, then follow the "
                         "next routing guidance")
+RECORDS_MOVED = "the session records of this workspace have just moved to its plan directory; run the command again"
 
 
 class SessionError(ValueError):
@@ -109,7 +110,7 @@ def planning_root(root: Path) -> Path:
 def superseded_stores(root: Path) -> list[Path]:
     """Record directories of this workspace whose contents belong in sessions_dir(root)."""
     stores = [planning_root(root) / ".sessions"]  # an older version kept them in the project
-    own = own_sessions_dir(root)
+    own = own_sessions_dir(root)  # used until the workspace has a plan directory
     if own != sessions_dir(root):
         stores.append(own)
     return [store for store in stores if store.is_dir()]
@@ -187,7 +188,17 @@ class SessionStore:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.plans = planning_root(self.root)
-        self.sessions = sessions_dir(self.root)
+        if os.environ.get("PWF_READ_ONLY") != "1":
+            self.open_records()
+
+    @property
+    def sessions(self) -> Path:
+        # Creating the first plan moves the records, also for stores that are already open.
+        return sessions_dir(self.root)
+
+    def open_records(self) -> None:
+        if self.plans.is_dir():
+            mark_directory(self.plans)
         for store in superseded_stores(self.root):
             self.adopt(store)
 
@@ -202,8 +213,9 @@ class SessionStore:
                 fcntl.flock(superseded_lock.fileno(), fcntl.LOCK_EX)
                 for source in superseded.rglob("*"):
                     target = self.sessions / source.relative_to(superseded)
-                    # A record already in this store is newer than its superseded copy.
-                    if source.is_dir() or source.name == ".routing.lock" or target.exists():
+                    if source.is_dir() or source.name == ".routing.lock":
+                        continue
+                    if target.exists() and target.stat().st_mtime >= source.stat().st_mtime:
                         continue
                     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     shutil.copy2(source, target)
@@ -260,7 +272,8 @@ class SessionStore:
 
     @contextmanager
     def lock(self, *, shared: bool = False, preview: bool = False):
-        path = self.sessions / ".routing.lock"
+        sessions = self.sessions
+        path = sessions / ".routing.lock"
         if preview and not path.exists():
             yield
             return
@@ -268,26 +281,20 @@ class SessionStore:
             if not self.accepts_state():
                 raise SessionError(f"{self.root} has no planning workspace marker; if it is the workspace root, create "
                                    "an empty .plan-files file there")
-            self.sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
+            sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_RDONLY if preview else os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(fd, "r" if preview else "r+") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_SH if shared or preview else fcntl.LOCK_EX)
-            if not preview:
-                self.keep_records()
+            if self.sessions != sessions:
+                raise SessionError(RECORDS_MOVED)
             yield
 
-    def keep_records(self) -> None:
-        """Caller holds the routing lock; one store decides who owns the tasks of a plan directory."""
-        if self.plans.is_dir() and not record_keeper(self.root):
-            file = record_keeper_file(self.plans)
-            file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with (file.parent / ".lock").open("a") as registry_lock:
-                fcntl.flock(registry_lock.fileno(), fcntl.LOCK_EX)
-                if not record_keeper(self.root):
-                    atomic_text(file, str(self.root))
-        if sessions_dir(self.root) != self.sessions:
-            raise SessionError("another workspace that shares this plan directory has just started to keep its session "
-                               "records; run the command again")
+    def create_plan_directory(self) -> None:
+        """Workspaces that share a plan directory share its records only once it exists."""
+        if not self.plans.is_dir():
+            with self.lock():
+                self.plans.mkdir(parents=True, exist_ok=True)
+        self.open_records()
 
     def excludes(self) -> None:
         if not (self.root / ".git").is_dir():
@@ -305,6 +312,8 @@ class SessionStore:
             pass
 
     def write(self, file: Path, status: str, **fields: str) -> None:
+        if self.sessions not in file.parents:
+            raise SessionError(RECORDS_MOVED)
         self.excludes()
         import uuid  # uuid imports platform; most hook events never create a row
         row = {"schema": "3", "status": status, "generation": uuid.uuid4().hex,
@@ -486,6 +495,8 @@ class SessionStore:
         self.enabled()
         directory = self.task_path(task, exists=not creating)
         event = hashlib.sha256(event.encode()).hexdigest() if event else ""
+        if creating and not preview:
+            self.create_plan_directory()
         file = self.route(provider, session)
         with self.lock(preview=preview):
             row = self.read(file)
@@ -718,11 +729,11 @@ def workspace_store(plan: Path) -> SessionStore | None:
     if declared:
         starts.insert(0, Path(declared))
     for start in starts:
-        store = SessionStore(project_root(start))
-        held = store.plans / directory.name
+        root = project_root(start)
+        held = planning_root(root) / directory.name
         # A bind mount gives one directory two physical paths, so compare the directories themselves.
         if held.is_dir() and directory.is_dir() and held.samefile(directory):
-            return store
+            return SessionStore(root)
     return None
 
 

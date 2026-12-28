@@ -23,9 +23,9 @@ class TurnLifecycle(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="turn-lifecycle-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.store = SessionStore(self.root)
         self.directory = self.root / "tmp/plan-files/task-a"
         self.directory.mkdir(parents=True)
+        self.store = SessionStore(self.root)
         self.plan = self.directory / "plan.md"
         self.plan.write_text("""# Lifecycle
 ## Goal

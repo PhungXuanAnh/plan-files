@@ -20,14 +20,17 @@ For each complex task, the agent uses a workspace marker, per-session routing, a
         └── handoff.md       # optional latest resume snapshot
 ```
 
-Session leases and hook logs belong to processes on one machine, so they live outside the project tree (which may be synced or committed to other machines), in `${XDG_STATE_HOME:-~/.local/state}/plan-files/<root name>-<sha256(root realpath)[:16]>/`:
+Session leases and hook logs belong to processes on one machine, so they live outside the project tree (which may be synced or committed to other machines), in `${XDG_STATE_HOME:-~/.local/state}/plan-files/`:
 
 ```text
-├── sessions/            # private resume associations and execution leases
-└── hook-logs/           # hook debug logs read by observe.py
+├── plan-directories/<inode>-<mark hash>/
+│   └── sessions/                         # private resume associations and execution leases
+└── <root name>-<sha256(root realpath)[:16]>/
+    ├── sessions/                         # the same, until the workspace has a tmp/plan-files
+    └── hook-logs/                        # hook debug logs read by observe.py
 ```
 
-Records an older version kept in `<project root>/tmp/plan-files/.sessions/` move into `sessions/` automatically the first time a hook or helper opens the session store; a record already in the new store wins. When symlinks or bind mounts give several workspaces the same `tmp/plan-files/`, they share the `sessions/` of the first one that wrote a record, named by a file in `${XDG_STATE_HOME:-~/.local/state}/plan-files/plan-directories/`. Older `tmp/hook-logs/plan-files/` logs are not moved; delete them when no longer needed.
+Records an older version kept in `<project root>/tmp/plan-files/.sessions/` move into `sessions/` automatically the first time a hook or helper opens the session store; the newer copy of a record wins. The store follows the physical `tmp/plan-files/`, so workspaces that reach it through symlinks or bind mounts share their records, and renaming a workspace keeps them. Older `tmp/hook-logs/plan-files/` logs are not moved; delete them when no longer needed.
 
 Session hooks add `tmp/*` and `.plan-files` to the project root's `.git/info/exclude` without duplicating existing entries. They skip this when `.git` is not a directory. This keeps untracked runtime files local without changing `.gitignore`.
 

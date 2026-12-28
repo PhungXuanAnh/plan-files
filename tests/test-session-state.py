@@ -5,6 +5,7 @@ import multiprocessing
 from multiprocessing.managers import SyncManager
 import os
 from pathlib import Path
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -14,7 +15,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/plan-files/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from machine_state import hook_log_dir, own_sessions_dir
+from machine_state import hook_log_dir
 from session_state import SessionError, SessionStore, identity, plan_transaction
 
 
@@ -49,6 +50,7 @@ class SessionIsolation(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="session-state-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        (self.root / "tmp/plan-files").mkdir(parents=True)
         self.store = SessionStore(self.root)
         for task in ("task-a", "task-b"):
             self.make_task(task)
@@ -311,32 +313,37 @@ Phase 1
             self.assertIn(refusal, result.stdout)
 
     def test_workspaces_sharing_a_plan_directory_share_its_records(self):
-        with tempfile.TemporaryDirectory(prefix="shared-plans-") as base:
-            storage, linked = Path(base, "storage"), Path(base, "linked")
-            for root in (storage, linked):
-                root.mkdir()
-                (root / ".plan-files").touch()
-            directory = storage / "tmp/plan-files/shared"
-            directory.mkdir(parents=True)
-            (directory / "plan.md").write_text("# shared\n")
-            (linked / "tmp").symlink_to(storage / "tmp")
-            # An older version kept one set of records per workspace.
-            separate = own_sessions_dir(linked) / "codex/early.state"
-            separate.parent.mkdir(parents=True)
-            separate.write_text("schema=3\nstatus=idle\nassociated=shared\n")
-            SessionStore(storage).pending("claude", "other")
-            store = SessionStore(linked)
-            self.assertEqual(store.sessions, own_sessions_dir(storage))
-            self.assertTrue((store.sessions / "codex/early.state").is_file())
-            self.assertFalse(separate.exists())
-            store.claim("codex", "owner", "shared")
+        temp = tempfile.TemporaryDirectory(prefix="shared-plans-")
+        self.addCleanup(temp.cleanup)
+        first, second, storage = (Path(temp.name, name) for name in ("first", "second", "storage"))
+        storage.mkdir()
+        for root in (first, second):
+            root.mkdir()
+            (root / ".plan-files").touch()
+            (root / "tmp").symlink_to(storage)
+        early = SessionStore(second)
+        early.pending("copilot", "early")
+        # Neither workspace has a plan directory yet, so both still keep their own records.
+        SessionStore(first).claim("codex", "owner", "shared", creating=True)
+        for store in (early, SessionStore(second)):
             with self.assertRaisesRegex(SessionError, "reserved by"):
-                SessionStore(storage).claim("claude", "other", "shared")
-            with patch.dict(os.environ, {"PWF_PROJECT_ROOT": str(storage), "PWF_SESSION_ADAPTER": "claude",
-                                         "PWF_SESSION_ID": "other"}):
-                with self.assertRaisesRegex(SessionError, "reserved by another session"):
-                    with plan_transaction(directory / "plan.md"):
-                        self.fail("a session of the other workspace wrote an owned plan")
+                store.claim("claude", "other", "shared", creating=True)
+        self.assertEqual(early.read(early.route("copilot", "early"))["status"], "pending")
+        plan = second / "tmp/plan-files/shared/plan.md"
+        plan.parent.mkdir()
+        plan.write_text("# shared\n")
+        SessionStore(first).claim("codex", "owner", "shared", finalize=True)
+        # The records belong to the directory, so they outlive the workspace that wrote them.
+        first.rename(first.with_name("renamed"))
+        with patch.dict(os.environ, {"PWF_PROJECT_ROOT": str(second), "PWF_SESSION_ADAPTER": "claude",
+                                     "PWF_SESSION_ID": "other"}):
+            with self.assertRaisesRegex(SessionError, "reserved by another session"):
+                with plan_transaction(plan):
+                    self.fail("a session of the other workspace wrote an owned plan")
+        # A new directory may get the old inode number, but not the old records.
+        shutil.rmtree(storage / "plan-files")
+        (storage / "plan-files").mkdir()
+        self.assertEqual(SessionStore(second).owners("shared"), [])
 
     def test_obsolete_paths_are_ignored_and_current_state_remains_authoritative(self):
         import runpy

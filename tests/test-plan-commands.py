@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/plan-files/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from plan_state import parse_plan, restore_payload
+from plan_state import overview_json, overview_payload, parse_plan, restore_payload
 from machine_state import sessions_dir
 from session_state import SessionStore
 
@@ -544,13 +544,16 @@ Phase 1
         self.assertLessEqual(len(view), 4096)
 
     def test_overview_too_large_for_every_section_degrades_within_its_limit(self):
-        for number in range(40):
-            (self.plan / f"evidence-{number}-{'long-name-' * 5}.md").write_text("x\n")
-        output = self.call("plan_state.py", "overview").stdout.strip()
-        meta = json.loads(output)["view_meta"]
-        self.assertEqual(meta["degraded"], ["truncation_detail", "fingerprints"])
-        self.assertEqual(meta["serialized_chars"], len(output))
-        self.assertLessEqual(len(output), 4096)
+        self.tasks.write_text(self.tasks.read_text().replace("Verify the requested result.", "Verify the result. " * 60))
+        reported = set()
+        for number in range(45):
+            (self.plan / f"evidence-{number}.md").write_text("x\n")
+            payload = overview_payload(self.tasks, 800, 4096)
+            output = overview_json(payload)
+            reported.add(tuple(payload["view_meta"].get("degraded", ())))
+            self.assertEqual(payload["view_meta"]["serialized_chars"], len(output))
+            self.assertLessEqual(len(output), 4096, number)
+        self.assertLessEqual({(), ("truncation_detail",), ("truncation_detail", "fingerprints")}, reported)
 
     def test_active_decision_consolidation_is_explicit_and_recoverable(self):
         decisions = self.plan / "decisions.md"

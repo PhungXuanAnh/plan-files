@@ -48,13 +48,16 @@ Planning state is private and project-local:
 Per-machine state stays out of the project tree (`machine_state.py`):
 
 ```text
-${XDG_STATE_HOME:-~/.local/state}/plan-files/<root name>-<root hash>/
-├── sessions/                     # private prompt-scoped ownership state (`.sessions`)
-└── hook-logs/                    # hook debug logs
+${XDG_STATE_HOME:-~/.local/state}/plan-files/
+├── plan-directories/<inode>-<mark hash>/
+│   └── sessions/                 # private prompt-scoped ownership state (`.sessions`)
+└── <root name>-<root hash>/
+    ├── sessions/                 # the same, until the workspace has a tmp/plan-files
+    └── hook-logs/                # hook debug logs
 ```
 
-- `SessionStore` moves legacy `<project-root>/tmp/plan-files/.sessions/` records into `sessions/` on first open; a record already there wins.
-- One store serves one physical `tmp/plan-files`: workspaces that reach the same directory through symlinks or bind mounts use the store of the first one registered in `plan-directories/<device>-<inode>`. Get the store path from `machine_state.sessions_dir`, never from the root hash.
+- `SessionStore` moves legacy `<project-root>/tmp/plan-files/.sessions/` records and the records a workspace kept before it had a plan directory into the store on open; the newer copy wins.
+- The store belongs to the physical `tmp/plan-files`, identified by its inode and an extended attribute, not to a workspace: symlinked, bind-mounted and renamed workspaces reach the same records. Get its path from `machine_state.sessions_dir`, and read `SessionStore.sessions` each time: creating the first plan moves the records.
 - An execution lease exclusively reserves a task; a persistent association only nominates it for resumption. Valid Stop and SessionEnd release execution, while blocked Stop and outstanding tools retain it. Read-only discussions may coexist; record writes require exclusive access and a fresh snapshot. `.sessions/` is the only ownership source and `.plan-files` only marks the root. New prompts use the session’s prior task or an explicit plan path; unrelated sessions receive no candidate or plan enforcement.
 - On every new prompt, classify the candidate as `SAME`, `DIFFERENT`, or `AMBIGUOUS`. Bind before loading SAME state; never mutate a DIFFERENT candidate; ask before changing an AMBIGUOUS one.
 - `overview`/`resume-pack` schema 2 has a strict cap of 4,096 serialized characters and names targeted follow-up reads for shortened sections.

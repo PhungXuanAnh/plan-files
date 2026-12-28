@@ -11,6 +11,8 @@ import hashlib
 import os
 from pathlib import Path
 
+DIRECTORY_MARK = "user.plan-files.id"
+
 
 def state_home() -> Path:
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
@@ -23,29 +25,22 @@ def project_state_dir(root: Path) -> Path:
     return state_home() / f"{root.name}-{digest}"
 
 
-def record_keeper_file(plans: Path) -> Path:
-    """Names the workspace that keeps the session records of one physical plan directory."""
-    directory = plans.stat()
-    return state_home() / "plan-directories" / f"{directory.st_dev}-{directory.st_ino}"
+def mark_directory(plans: Path) -> None:
+    """Tell this plan directory from a later one that reuses its inode number.
 
-
-def record_keeper(root: Path) -> Path | None:
-    """The workspace that keeps the session records of root's plan directory, once one is registered.
-
-    Links and bind mounts let several workspaces reach one plan directory, and its tasks need one set of owners.
+    The mark is an extended attribute: it survives a rename and never reaches a synced or committed copy.
     """
-    plans = root / "tmp/plan-files"
-    if not plans.is_dir():
-        return None
-    file = record_keeper_file(plans)
-    if not file.is_file():
-        return None
-    keeper = Path(file.read_text())
-    kept = keeper / "tmp/plan-files"
-    # An inode number is reused after its directory is deleted.
-    if kept.is_dir() and kept.samefile(plans):
-        return keeper
-    return None
+    try:
+        os.setxattr(plans, DIRECTORY_MARK, os.urandom(16).hex().encode(), os.XATTR_CREATE)
+    except OSError:
+        return  # already marked, or this file system keeps no marks
+
+
+def directory_mark(plans: Path) -> bytes:
+    try:
+        return os.getxattr(plans, DIRECTORY_MARK)
+    except OSError:
+        return b""
 
 
 def own_sessions_dir(root: Path) -> Path:
@@ -53,7 +48,13 @@ def own_sessions_dir(root: Path) -> Path:
 
 
 def sessions_dir(root: Path) -> Path:
-    return own_sessions_dir(record_keeper(root) or root)
+    """The session records of root's plan directory, the same ones for every workspace that reaches it."""
+    plans = root / "tmp/plan-files"
+    mark = directory_mark(plans)
+    if not mark:
+        return own_sessions_dir(root)
+    digest = hashlib.sha256(mark).hexdigest()[:16]
+    return state_home() / "plan-directories" / f"{plans.stat().st_ino}-{digest}" / "sessions"
 
 
 def hook_log_dir(root: Path) -> Path:

@@ -38,7 +38,7 @@ def main() -> int:
         ["bash", str(scripts / "pre-tool-gate.sh"), args.provider, str(adapter / "bind-session.sh"),
          args.provider, "0", "--explain"], input=json.dumps(payload), text=True, capture_output=True,
         cwd=args.project_root, env={**os.environ, "PWF_PROJECT_ROOT": str(args.project_root.resolve()),
-                                   "PYTHONDONTWRITEBYTECODE": "1"})
+                                   "PWF_READ_ONLY": "1", "PYTHONDONTWRITEBYTECODE": "1"})
     try:
         output = json.loads(result.stdout)
         if result.returncode or not isinstance(output, dict):

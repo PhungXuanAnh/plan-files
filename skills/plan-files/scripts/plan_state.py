@@ -921,15 +921,14 @@ def restore_payload(plan: Path) -> dict[str, object]:
 
 
 def overview_json(payload: dict[str, object]) -> str:
-    # _compact_meta is an internal degradation flag, never part of the schema.
-    visible = {key: value for key, value in payload.items() if key != "_compact_meta"}
-    return json.dumps(visible, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
 def _overview_metadata(
     payload: dict[str, object],
     sections: dict[str, tuple[Path, str, str]],
     total_max_chars: int,
+    degraded: list[str],
 ) -> dict[str, object]:
     truncated: dict[str, object] = {}
     targets: dict[str, list[str]] = {}
@@ -946,10 +945,7 @@ def _overview_metadata(
             "omitted": not returned,
         }
         targets[key] = [path.name, heading]
-    if payload.get("_compact_meta"):
-        truncated = {key: {"omitted": bool(value.get("omitted"))} for key, value in truncated.items()}
-        targets = {key: [value[0], value[1]] for key, value in targets.items() if key in truncated}
-    return {
+    metadata = {
         "schema_version": 2,
         "total_limit_chars": total_max_chars,
         "serialized_chars": 0,
@@ -959,14 +955,21 @@ def _overview_metadata(
             "targets": targets,
         },
     }
+    if degraded:
+        metadata["truncated_sections"] = {key: {"omitted": value["omitted"]} for key, value in truncated.items()}
+        metadata["degraded"] = degraded
+        metadata["next_read"]["phases"] = "plan_state.py phase PLAN N"
+        metadata["next_read"]["fingerprints"] = "plan_state.py fingerprint FILE"
+    return metadata
 
 
 def _render_overview(
     payload: dict[str, object],
     sections: dict[str, tuple[Path, str, str]],
     total_max_chars: int,
+    degraded: list[str],
 ) -> str:
-    payload["view_meta"] = _overview_metadata(payload, sections, total_max_chars)
+    payload["view_meta"] = _overview_metadata(payload, sections, total_max_chars, degraded)
     for _ in range(4):
         rendered = overview_json(payload)
         meta = payload["view_meta"]
@@ -1056,8 +1059,9 @@ def overview_payload(plan: Path, max_chars: int, total_max_chars: int = DEFAULT_
             if path.is_file()
         },
     }
+    degraded: list[str] = []
     if total_max_chars == 0:
-        _render_overview(payload, sections, total_max_chars)
+        _render_overview(payload, sections, total_max_chars, degraded)
         return payload
     if total_max_chars < MIN_OVERVIEW_CHARS:
         raise ValueError(
@@ -1080,7 +1084,7 @@ def overview_payload(plan: Path, max_chars: int, total_max_chars: int = DEFAULT_
         "open_decision_questions",
         "resume_checkpoint",
     )
-    rendered = _render_overview(payload, sections, total_max_chars)
+    rendered = _render_overview(payload, sections, total_max_chars, degraded)
     for key in trim_order:
         if len(rendered) <= total_max_chars:
             break
@@ -1088,31 +1092,29 @@ def overview_payload(plan: Path, max_chars: int, total_max_chars: int = DEFAULT_
         if not value:
             continue
         payload[key] = ""
-        empty_rendered = _render_overview(payload, sections, total_max_chars)
+        empty_rendered = _render_overview(payload, sections, total_max_chars, degraded)
         if len(empty_rendered) <= total_max_chars:
             low, high = 0, len(value)
             while low < high:
                 middle = (low + high + 1) // 2
                 payload[key] = value[:middle]
-                if len(_render_overview(payload, sections, total_max_chars)) <= total_max_chars:
+                if len(_render_overview(payload, sections, total_max_chars, degraded)) <= total_max_chars:
                     low = middle
                 else:
                     high = middle - 1
             payload[key] = value[:low]
-        rendered = _render_overview(payload, sections, total_max_chars)
+        rendered = _render_overview(payload, sections, total_max_chars, degraded)
 
     # Last resort: shed structural detail rather than fail. A resume that
     # returns nothing is strictly worse than one that returns the restore-
     # critical core and names the follow-up read, and a plan large enough to
     # hit this is exactly when the caller most needs orientation.
-    degraded: list[str] = []
     if len(rendered) > total_max_chars:
         # Per-section truncation bookkeeping is the first thing to go: on a
         # heavily trimmed plan it grew larger than the content it described,
         # which is what pushed overview over its own cap and made it fail.
-        payload["_compact_meta"] = True
         degraded.append("truncation_detail")
-        rendered = _render_overview(payload, sections, total_max_chars)
+        rendered = _render_overview(payload, sections, total_max_chars, degraded)
     if len(rendered) > total_max_chars:
         payload["fingerprints"] = {
             name: value
@@ -1120,30 +1122,21 @@ def overview_payload(plan: Path, max_chars: int, total_max_chars: int = DEFAULT_
             if name == plan.name
         }
         degraded.append("fingerprints")
-        rendered = _render_overview(payload, sections, total_max_chars)
+        rendered = _render_overview(payload, sections, total_max_chars, degraded)
     if len(rendered) > total_max_chars:
         payload["phases"] = [
             {key: entry[key] for key in ("phase", "status", "unchecked")}
             for entry in list(payload["phases"])
         ]
         degraded.append("phase_titles")
-        rendered = _render_overview(payload, sections, total_max_chars)
+        rendered = _render_overview(payload, sections, total_max_chars, degraded)
     if len(rendered) > total_max_chars:
         active_phase = state.current_phase
         payload["phases"] = [
             entry for entry in list(payload["phases"]) if entry.get("phase") == active_phase
         ]
         degraded.append("non_current_phases")
-        rendered = _render_overview(payload, sections, total_max_chars)
-    if degraded:
-        meta = payload["view_meta"]
-        assert isinstance(meta, dict)
-        meta["degraded"] = degraded
-        next_read = meta["next_read"]
-        assert isinstance(next_read, dict)
-        next_read["phases"] = "plan_state.py phase PLAN N"
-        next_read["fingerprints"] = "plan_state.py fingerprint FILE"
-        meta["serialized_chars"] = len(overview_json(payload))
+        _render_overview(payload, sections, total_max_chars, degraded)
     return payload
 
 
